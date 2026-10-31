@@ -13,9 +13,11 @@
 
 ## 软件回归
 
-上传版本会在独立源码目录重新运行完整回归，结果保存为本目录下的 `validation_snapshot.json`。依赖复用现有隔离环境，SDK、网络通信和相机通过假设备测试；不会为回归初始化实际硬件。
+上传版本已在独立源码目录重新运行416项完整回归，结果保存为本目录下的 [validation_snapshot.json](validation_snapshot.json)。该轮依赖复用现有隔离环境，SDK、网络通信和相机通过假设备测试；未为回归初始化实际硬件。
 
 回归涵盖停止优先级和恢复门禁、SDK边界、PICO左键缓存读数、连接代次、RGB刷新、模式锁、spawn进程、关节增量、数据配对、图像保存及故障收尾。测试夹具保留必要的记录反馈数值；其路径标签经过脱敏。
+
+为核对安装迁移，另以系统Python3.10.12新建独立venv，安装全部固定Python依赖、从干净固定提交重新构建XR原生库与Python绑定。7包导入、原生库加载、`pip check`和416项回归再次通过，结果见[installation_snapshot.json](installation_snapshot.json)。此次主机已有系统库与udev；因缺少系统venv包，用经过官方哈希核验的pip wheel引导新venv，没有执行系统包安装或任何设备／服务初始化。具体范围见[环境说明](ENVIRONMENT.md)。
 
 ## 未完成的验收
 

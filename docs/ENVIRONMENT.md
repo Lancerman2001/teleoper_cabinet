@@ -14,8 +14,16 @@
 | robotic-arm | 1.1.6 | RealMan SDK、厂家离线算法及设备接口 |
 | xrobotoolkit_sdk | 源码版 1.0.2 | PICO / XRoboToolkit 输入适配 |
 | pyrealsense2 | 2.59.1.11053 | D435 / D435i Python 采集接口 |
+| pip / setuptools / wheel | 26.2.1 / 84.2.1 / 0.48.0 | 本机独立迁移环境实测的Python安装／构建工具 |
+| pybind11 / packaging | 3.1.0 / 26.3 | XR绑定构建与wheel依赖 |
 
 这些版本来自现场环境和已保存的依赖检查结果；本仓库没有包含完整系统镜像、所有构建工具及间接依赖的锁定文件。它也不依赖旧项目的 Placo、URDF 或模型网格。
+
+## 本机独立环境安装验证（2026-10-31）
+
+使用系统Python3.10.12新建独立venv，未继承现场Conda／ROS。固定Python依赖、RealSense官方哈希wheel、两份干净固定提交的XR客户端／绑定构建均成功；显式CMake构建、7包导入、`pip check`及416项完整离线回归通过。CMake为3.22.1，G++为11.4.0。安装版本、源码及requirements哈希见[installation_snapshot.json](installation_snapshot.json)。
+
+本机未安装`python3.10-venv`，普通venv创建因缺少ensurepip失败。本次没有修改系统，改用`--without-pip`及官方SHA256核验的pip wheel引导新环境；下文apt前置清单包含此缺项，但未实际执行apt安装验证。XR源码从现有Git对象按固定提交干净导出，未重新验证网络clone下载。主机原有系统库和RealSense udev配置仍存在，因此本次不证明全新系统USB权限或相机可用，也未安装／启动PC Service、PICO应用、XR输入或机械臂。
 
 ## 创建虚拟环境
 
@@ -23,14 +31,15 @@
 
 ```bash
 sudo apt update
-sudo apt install -y git build-essential cmake python3.10 python3.10-venv python3.10-dev
+sudo apt install -y git build-essential cmake python3.10 python3.10-venv python3.10-dev libusb-1.0-0 libudev1
 ```
 
-在本仓库根目录创建 `.venv`：
+在未激活Conda、未加载ROS的新终端中，从本仓库根目录创建 `.venv`：
 
 ```bash
-python3.10 -m venv .venv
+/usr/bin/python3.10 -m venv .venv
 source .venv/bin/activate
+python -m pip install -r toolkit/requirements-build.txt
 python -m pip install -r requirements.txt
 ```
 
@@ -45,10 +54,9 @@ python -m pip install -r requirements.txt
 - Python 绑定：[`c64ccf6acd577a333e03b66fafe8efeeceb511b1`](https://github.com/XR-Robotics/XRoboToolkit-PC-Service-Pybind/tree/c64ccf6acd577a333e03b66fafe8efeeceb511b1)
 - 原生客户端 SDK：[`85bac4dbc1fd5cef42c74a160d9c30aa3491f122`](https://github.com/XR-Robotics/XRoboToolkit-PC-Service/tree/85bac4dbc1fd5cef42c74a160d9c30aa3491f122)
 
-保持 `.venv` 已激活，并从本仓库根目录开始。下面只构建客户端原生库和 Python 绑定；不构建 Qt PC Service，也不调用上游自动创建、删除环境的安装脚本。
+上一步已安装固定构建工具。保持 `.venv` 已激活，并从本仓库根目录开始。下面只构建客户端原生库和 Python 绑定；不构建 Qt PC Service，也不调用上游自动创建、删除环境的安装脚本。
 
 ```bash
-python -m pip install setuptools wheel pybind11
 teleop_repo_root="$PWD"
 mkdir -p third_party_src
 git clone https://github.com/XR-Robotics/XRoboToolkit-PC-Service-Pybind.git third_party_src/XRoboToolkit-PC-Service-Pybind
@@ -57,18 +65,20 @@ mkdir -p third_party_src/XRoboToolkit-PC-Service-Pybind/tmp
 git clone https://github.com/XR-Robotics/XRoboToolkit-PC-Service.git third_party_src/XRoboToolkit-PC-Service-Pybind/tmp/XRoboToolkit-PC-Service
 git -C third_party_src/XRoboToolkit-PC-Service-Pybind/tmp/XRoboToolkit-PC-Service checkout 85bac4dbc1fd5cef42c74a160d9c30aa3491f122
 cd third_party_src/XRoboToolkit-PC-Service-Pybind
-bash tmp/XRoboToolkit-PC-Service/RoboticsService/PXREARobotSDK/build.sh
-test -f tmp/XRoboToolkit-PC-Service/RoboticsService/PXREARobotSDK/build/libPXREARobotSDK.so
+teleop_xr_native="$PWD/tmp/XRoboToolkit-PC-Service/RoboticsService/PXREARobotSDK"
+cmake -S "$teleop_xr_native" -B "$teleop_xr_native/build" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$teleop_xr_native/build" --parallel 2
+test -f "$teleop_xr_native/build/libPXREARobotSDK.so"
 mkdir -p lib include
-cp tmp/XRoboToolkit-PC-Service/RoboticsService/PXREARobotSDK/build/libPXREARobotSDK.so lib/
-cp tmp/XRoboToolkit-PC-Service/RoboticsService/PXREARobotSDK/PXREARobotSDK.h include/
-cp -r tmp/XRoboToolkit-PC-Service/RoboticsService/PXREARobotSDK/nlohmann include/
+cp "$teleop_xr_native/build/libPXREARobotSDK.so" lib/
+cp "$teleop_xr_native/PXREARobotSDK.h" include/
+cp -r "$teleop_xr_native/nlohmann" include/
 export CMAKE_PREFIX_PATH="$(python -m pybind11 --cmakedir)${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 python -m pip install . --no-build-isolation
 cd "$teleop_repo_root"
 ```
 
-逐步检查命令是否成功。若原生库没有生成，先处理构建错误，不能跳过 `test -f` 和复制步骤。构建辅助工具没有全部锁定，固定源码提交不等于按字节相同的构建结果。
+逐步检查命令是否成功。若原生库没有生成，先处理构建错误，不能跳过 `test -f` 和复制步骤。这里显式调用CMake，避免上游 `build.sh` 中未引用路径的问题；不运行PC Service的Qt构建。[requirements-build.txt](../toolkit/requirements-build.txt)固定本机独立迁移环境实测的Python构建工具；系统工具与库仍未完整锁定，固定源码提交不等于按字节相同的构建结果。
 
 保留 `third_party_src/XRoboToolkit-PC-Service-Pybind/lib/`。旧版扩展依赖其中的 `libPXREARobotSDK.so`；现场扩展还带有旧电脑的绝对 RUNPATH，因此应在目标电脑重建，而不直接复制现场 `.so` 或 wheel。本仓库的启动器默认将上述本仓库目录加入动态库搜索路径。
 
@@ -90,7 +100,7 @@ python -m pip install --require-hashes --no-deps -r toolkit/requirements-realsen
 
 该哈希只对应官方 `pyrealsense2-2.59.1.11053-cp310-cp310-manylinux1_x86_64.whl`。这版 wheel 的 METADATA 没有 `Requires-Dist`，所以此处对这个单独依赖使用 `--no-deps`。其他 Python、CPU 或操作系统应从[官方发布文件](https://pypi.org/project/pyrealsense2/2.59.1.11053/#files)选择对应 wheel，核对它自己的官方 SHA256，再调整安装文件；不能复用这里的哈希或改为安装未经核实的二进制。
 
-wheel 包含自身的原生 RealSense 代码，不只是调用已安装的 apt SDK。现场已有系统 librealsense2 2.59.1，安装 Python 绑定没有更改系统 SDK、ROS、驱动或固件。新电脑还需要可访问 USB 设备的权限；系统安装及 udev 设置按[官方 Linux 安装说明](https://github.com/realsenseai/librealsense/blob/master/doc/distribution_linux.md)处理。Python 导入成功不能代替 USB3 枚举、真实 RGB/深度流或时间标定验证。
+wheel 包含自身的原生 RealSense 代码，不链接系统 `librealsense2.so`，但仍依赖系统 `libusb-1.0.so.0`、`libudev.so.1`；前面的apt清单包含其运行包。现场已有系统 librealsense2 2.59.1，安装 Python 绑定没有更改系统 SDK、ROS、驱动或固件。新电脑还需要可访问 USB 设备的权限；系统安装及 udev 设置按[官方 Linux 安装说明](https://github.com/realsenseai/librealsense/blob/master/doc/distribution_linux.md)处理。Python 导入成功不能代替 USB3 枚举、真实 RGB/深度流或时间标定验证。
 
 ## 启动器的环境约定
 
@@ -140,6 +150,17 @@ python -m pip check
 
 ```bash
 ./run_in_env.sh python -c 'import pyrealsense2; import importlib.metadata; print(importlib.metadata.version("pyrealsense2"))'
+```
+
+`verify`对部分原生包仅报告 `installed`，不强制所有精确版本；`pip check`也不检查原生库搜索路径。用发行元数据核对各版本：
+
+```bash
+./run_in_env.sh python - <<'PY'
+from importlib.metadata import version
+for name in ("numpy", "PyYAML", "Pillow", "opencv-python-headless",
+             "robotic-arm", "xrobotoolkit_sdk", "pyrealsense2"):
+    print(name, version(name))
+PY
 ```
 
 准备硬件配置时，在仓库根目录复制模板：

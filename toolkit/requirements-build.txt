@@ -1,0 +1,7 @@
+# XR source-build tools tested with CPython 3.10 on Ubuntu 22.04 x86_64.
+# Install separately from the repository root before building the XR binding.
+pip==26.2.1
+setuptools==84.2.1
+wheel==0.48.0
+pybind11==3.1.0
+packaging==26.3
