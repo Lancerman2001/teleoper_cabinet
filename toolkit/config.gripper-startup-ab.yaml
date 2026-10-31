@@ -1,0 +1,84 @@
+# Example only: copy to an ignored local configuration and set your controller IP.
+# 192.0.2.1 is a documentation placeholder. All site confirmations must be redone.
+robot:
+  ip: 192.0.2.1
+  port: 8080
+  model: RML63III-6FB
+  gripper_cold_start: true
+  stop_mode: slow
+  stop_hold_current_joint: false
+control:
+  backend: joint
+  arm_enabled: false
+  gripper_enabled: true
+  gripper_cold_start_test: true
+  trial_mode: false
+  one_shot_free_workspace: false
+  one_shot_speedup_trial: false
+  verify_grip_stop: false
+  verify_stop_before_speedup: false
+  motion_budget_s: 10
+  rate_hz: 50
+  scale_factor: 0.1
+  grip_threshold: 0.9
+  rotation_deadband_deg: 1.0
+  rotation_alpha: 0.25
+  gripper_open: 1000
+  gripper_close: 1
+  gripper_rate_hz: 10
+alignment:
+  trigger_on: 0.8
+  trigger_off: 0.2
+  xr_axis_convention:
+  - - 1
+    - 0
+    - 0
+  - - 0
+    - 1
+    - 0
+  - - 0
+    - 0
+    - 1
+  tool_axes_in_controller:
+  - - 1
+    - 0
+    - 0
+  - - 0
+    - -1
+    - 0
+  - - 0
+    - 0
+    - -1
+safety:
+  axes_confirmed: false
+  emergency_stop_confirmed: false
+  xr_timeout_ms: 200
+  startup_timeout_s: 15
+  xr_jump_position_m: 0.15
+  xr_jump_angle_deg: 60
+  max_linear_speed_m_s: 0.005
+  max_angular_speed_deg_s: 2
+  max_joint_velocity_deg_s: 2
+  max_joint_step_deg: 0.04
+  max_joint_tracking_error_deg: 5
+  max_position_lead_m: 0.05
+  max_orientation_lead_deg: 20
+  ik_backtrack_steps: 5
+  workspace:
+    x:
+      min: null
+      max: null
+    y:
+      min: null
+      max: null
+    z:
+      min: null
+      max: null
+recording:
+  root: ../datasets
+  camera:
+    enabled: false
+    source: 0
+    width: 640
+    height: 480
+    fps: 15

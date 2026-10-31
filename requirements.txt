@@ -1,0 +1,4 @@
+-r toolkit/requirements-core.txt
+-r toolkit/requirements-camera.txt
+# Install the separately hashed RealSense wheel as documented in docs/ENVIRONMENT.md.
+# XRoboToolkit SDK 1.0.2 must also be built separately; see docs/ENVIRONMENT.md.

@@ -1,0 +1,45 @@
+# Python environments and build products
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+.deps/
+
+# Local environment and machine-specific settings
+.env
+.env.*
+!.env.example
+toolkit/config.local.yaml
+toolkit/config.*.local.yaml
+*.preparation.json
+*.consumed.json
+
+# Recorded data, device diagnostics and generated results
+/datasets/
+/logs/
+/checkpoints/
+/calibration/
+/artifacts/
+toolkit/verification.json
+toolkit/delivery-status.json
+*.log
+*.pcap
+*.pcapng
+
+# External SDK sources, binaries and installers are installed separately
+/third_party_src/
+/pc_service/
+/wheels/
+*.whl
+*.so
+*.so.*
+*.dll
+*.exe
+*.deb
+*.AppImage
+
+.DS_Store

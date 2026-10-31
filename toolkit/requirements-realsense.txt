@@ -1,0 +1,4 @@
+# Install separately into the selected Python environment, with --require-hashes --no-deps.
+# Hash below is for the official CPython3.10 Linux x86_64 wheel only.
+--only-binary=:all:
+pyrealsense2==2.59.1.11053 --hash=sha256:0e65f451c67a76c47bb340dd8536067cec7f454d7170f1b9bf97105795291f38
