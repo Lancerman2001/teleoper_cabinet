@@ -126,7 +126,7 @@ class GripStopRuntimeTests(unittest.TestCase):
         robot = Robot(config['robot'], clock, trace, source, motion=motion,
                       drift_after_first_stop=drift, ik_failure_at=ik_failure_at)
         hardware = SimpleNamespace(InputUnavailable=ValueError,
-            RealManBackend=lambda robot_config, motion_enabled: robot, XrSource=lambda: source)
+            RealManBackend=lambda robot_config, motion_enabled, **kwargs: robot, XrSource=lambda: source)
         result = error = marker = normal_unchanged = None
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -153,7 +153,7 @@ class GripStopRuntimeTests(unittest.TestCase):
                 temporary.write_text(yaml.safe_dump(file_config))
                 config['_config_path'] = str(temporary)
             with patch.dict('sys.modules', {'teleop_toolkit.hardware': hardware}), \
-                 patch('builtins.input', return_value='ENABLE'), \
+                 patch('builtins.input', return_value='OK'), \
                  patch('sys.stdout', new_callable=io.StringIO), \
                  patch('teleop_toolkit.runtime.time.monotonic', side_effect=clock.monotonic), \
                  patch('teleop_toolkit.runtime.time.monotonic_ns', side_effect=clock.monotonic_ns), \

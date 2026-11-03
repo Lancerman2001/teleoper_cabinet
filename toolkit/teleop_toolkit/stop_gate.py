@@ -10,7 +10,7 @@ from .stop_monitor import StopMonitor
 
 
 class ArmStopGate:
-    def __init__(self, grip_threshold):
+    def __init__(self, grip_threshold, *, fine_deadzone=.15, input_timeout_ms=200):
         self.grip_threshold = float(grip_threshold)
         self.blocked = False
         self.failure = None
@@ -20,11 +20,17 @@ class ArmStopGate:
         self.confirmed_arm_attempts = None
         self._last_source_stamp = None
         self._refresh_monitor = None
+        self.rearm_source = 'grip'
+        self._last_motion_stamp = None
+        self.fine_deadzone = float(fine_deadzone)
+        self.input_timeout_ns = int(input_timeout_ms * 1e6)
 
     def stop_events(self, events, *, arm_attempts):
         for event in events:
             name = event['event']
             if name == 'stop_requested':
+                self.rearm_source = event.get('rearm_source', 'grip')
+                self._last_motion_stamp = None
                 self.blocked = True
                 self.failure = None
                 self.requested_ns = event['requested_monotonic_ns']
@@ -80,7 +86,37 @@ class ArmStopGate:
                     scope='rearm_stability', original_stop_requested_ns=self.requested_ns))
         return logged
 
-    def observe_real_frame(self, frame, observed_ns, *, valid):
+    def defer_rearm(self):
+        """Keep the write gate shut and collect a new proof after expiry."""
+        self.blocked = True
+        self.confirmation = None
+        self._refresh_monitor = None
+
+    def _fresh_neutral_sticks(self, sample, observed_ns, checked_ns):
+        try:
+            if not isinstance(sample, dict) or sample.get('valid') is not True:
+                return False
+            stamp, received = sample['timestamp_ns'], sample['pc_read_ns']
+            if (type(stamp) is not int or stamp <= 0 or type(received) is not int
+                    or not 0 <= checked_ns-received <= self.input_timeout_ns
+                    or received <= self.confirmation['pc_monotonic_ns']):
+                return False
+            previous = self._last_motion_stamp
+            self._last_motion_stamp = stamp
+            if previous is None or stamp <= previous:
+                return False
+            for values in (sample['right_axis'], sample['left_axis']):
+                if len(values) != 2:
+                    return False
+                for value in values:
+                    if (isinstance(value, bool) or not isinstance(value, (int, float))
+                            or not math.isfinite(value) or abs(value) > self.fine_deadzone):
+                        return False
+            return True
+        except (KeyError, TypeError, ValueError):
+            return False
+
+    def observe_real_frame(self, frame, observed_ns, *, valid, motion_controls=None, now_ns=None):
         """Return confirmation once, after a later real released XR update.
 
         ``observed_ns`` is when the original XR read completed, not when a later
@@ -102,10 +138,15 @@ class ArmStopGate:
         if (not valid or isinstance(grip, bool) or not isinstance(grip, (int, float))
                 or not math.isfinite(grip) or not 0 <= grip <= 1):
             return None
+        checked_ns = observed_ns if now_ns is None else now_ns
         if (not self.blocked or self.failure is not None or self.confirmation is None
                 or observed_ns <= self.confirmation['pc_monotonic_ns']
-                or observed_ns - self.confirmation['confirmed_sample_timestamp_ns'] > 80_000_000
-                or grip >= self.grip_threshold):
+                or not 0 <= checked_ns - self.confirmation['confirmed_sample_timestamp_ns'] <= 80_000_000):
+            return None
+        if self.rearm_source == 'fine_neutral':
+            if not self._fresh_neutral_sticks(motion_controls, observed_ns, checked_ns):
+                return None
+        elif grip >= self.grip_threshold:
             return None
         confirmation = deepcopy(self.confirmation)
         self.blocked = False

@@ -53,6 +53,15 @@ class ReachabilityPlanner:
         if np.any(self.lower >= self.upper):
             raise ValueError("joint lower limits must be below upper limits")
         self.config = dict(config)
+        margin = self.config.get("joint_limit_margin_deg", 0.0)
+        if (isinstance(margin, bool) or not isinstance(margin, (int, float))
+                or not np.isfinite(margin) or not 0 <= margin <= 30):
+            raise ValueError("joint_limit_margin_deg must be finite and between 0 and 30 degrees")
+        self.joint_limit_margin_deg = float(margin)
+        self.command_lower = self.lower + self.joint_limit_margin_deg
+        self.command_upper = self.upper - self.joint_limit_margin_deg
+        if np.any(self.command_lower >= self.command_upper):
+            raise ValueError("joint limit margin leaves no command range")
         self.intent_policy = self.config.get("intent_policy", "hold")
         if self.intent_policy not in ("hold", "bounded"):
             raise ValueError("intent_policy must be hold or bounded")
@@ -184,7 +193,7 @@ class ReachabilityPlanner:
         if raw_solution is None:
             return "ik_no_solution", None
         solution = self._joints(raw_solution)
-        if np.any(solution < self.lower) or np.any(solution > self.upper):
+        if np.any(solution < self.command_lower) or np.any(solution > self.command_upper):
             return "joint_limit", None
         if np.max(np.abs(solution - self.last_joint_deg)) > joint_step + 1e-9:
             return "joint_step_limit", None

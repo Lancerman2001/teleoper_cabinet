@@ -10,7 +10,7 @@ import time
 
 
 class EpisodeKeys:
-    def __init__(self, *, timeout_ms=250, press_threshold=.8, release_threshold=.2):
+    def __init__(self, *, timeout_ms=250, press_threshold=.55, release_threshold=.2):
         self.timeout_ns = int(float(timeout_ms) * 1_000_000)
         self.press_threshold = float(press_threshold)
         self.release_threshold = float(release_threshold)

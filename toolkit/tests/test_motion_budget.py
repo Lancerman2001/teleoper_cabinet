@@ -12,7 +12,7 @@ import numpy as np
 
 from teleop_toolkit.config import load_config
 from teleop_toolkit.math3d import Pose, euler_to_quat, matrix_to_quat
-from teleop_toolkit.runtime import read_control_snapshot, run_live
+from teleop_toolkit.runtime import MotionBudget, read_control_snapshot, run_live
 from teleop_toolkit.simulation import SimulatedRobot
 
 
@@ -94,6 +94,13 @@ class Source:
 
 
 class MotionBudgetTests(unittest.TestCase):
+    def test_unlimited_budget_is_disabled_and_cannot_be_enabled_without_a_deadline(self):
+        budget = MotionBudget(None, enabled=False)
+        self.assertIsNone(budget.seconds)
+        self.assertFalse(budget.expired(10**18))
+        with self.assertRaisesRegex(ValueError, "requires a finite positive duration"):
+            MotionBudget(None, enabled=True)
+
     def exercise(self, *, motion=True, budget=.1, first_grip=5, duration=1.0,
                  delay_phase=None, gripper_at_first_send=False):
         config = deepcopy(load_config())
@@ -105,7 +112,7 @@ class MotionBudgetTests(unittest.TestCase):
         robot = BudgetRobot(clock, motion=motion, delay_phase=delay_phase)
         robot.source = source
         fake_hardware = SimpleNamespace(InputUnavailable=ValueError,
-            RealManBackend=lambda robot_config, motion_enabled: robot, XrSource=lambda: source)
+            RealManBackend=lambda robot_config, motion_enabled, **kwargs: robot, XrSource=lambda: source)
         # A live-config test must never spawn a real SDK connection. These
         # cases expire before any permitted gripper dispatch; the async worker
         # therefore stays idle while still exercising its runtime wiring.
@@ -117,7 +124,7 @@ class MotionBudgetTests(unittest.TestCase):
             config["recording"]["root"] = directory
             with patch.dict("sys.modules", {"teleop_toolkit.hardware": fake_hardware}), \
                  patch("teleop_toolkit.runtime.GripperWorker", return_value=worker, create=True) as worker_type, \
-                 patch("builtins.input", return_value="ENABLE"), \
+                 patch("builtins.input", return_value="OK"), \
                  patch("sys.stdout", new_callable=io.StringIO), \
                  patch("teleop_toolkit.runtime.time.monotonic", side_effect=clock.monotonic), \
                  patch("teleop_toolkit.runtime.time.monotonic_ns", side_effect=clock.monotonic_ns), \

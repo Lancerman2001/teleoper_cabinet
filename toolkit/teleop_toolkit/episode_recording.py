@@ -634,7 +634,7 @@ class EpisodeRecorder:
             raise ValueError("Episode mode must be rgbd/rgb/depth")
         self.root = Path(root).expanduser().absolute()
         self.keys = EpisodeKeys(timeout_ms=self.options.get("input_timeout_ms", 250),
-                                press_threshold=self.options.get("press_threshold", .8),
+                                press_threshold=self.options.get("press_threshold", .55),
                                 release_threshold=self.options.get("release_threshold", .2))
         self.xr_stream = XRRecordingStream(timeout_ms=self.options.get("reconnect_timeout_ms", 1000))
         self._pending_rgb_reset = None

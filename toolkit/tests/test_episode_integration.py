@@ -67,7 +67,7 @@ class EpisodeIntegrationTests(unittest.TestCase):
                 closed.append("episodes")
 
         hardware = SimpleNamespace(InputUnavailable=ValueError, XrSource=LeftOnlySource,
-            RealManBackend=lambda config, motion_enabled: robot if not motion_enabled else self.fail("motion enabled"))
+            RealManBackend=lambda config, motion_enabled, **kwargs: robot if not motion_enabled else self.fail("motion enabled"))
         episodes = SimpleNamespace(EpisodeRecorder=FakeEpisodes)
         with tempfile.TemporaryDirectory() as root:
             config["recording"]["root"] = root

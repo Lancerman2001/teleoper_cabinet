@@ -42,7 +42,8 @@ class OneShotRun:
                 stream.write(json.dumps(self.record, ensure_ascii=False, indent=2) + '\n')
         except FileExistsError as exc:
             self.record = None
-            raise RuntimeError('This one-shot free-workspace profile has already been consumed; use the normal profile') from exc
+            raise RuntimeError('This one-shot free-workspace profile has already been consumed; '
+                               'prepare a fresh profile (use ./full_test.sh for full-function tests)') from exc
         except BaseException:
             self.record = None
             raise

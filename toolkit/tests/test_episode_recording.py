@@ -605,6 +605,10 @@ class WorkerTests(unittest.TestCase):
     def test_missing_stream_during_warmup_never_reports_ready(self):
         recorder = self.recorder(camera={"only_stream": "rgb"}, startup_timeout_s=.4)
         recorder.request_start()
+        # The spawned worker already received the 0.4 s warmup deadline.
+        # Give only the parent watchdog time to receive/finalize that failure;
+        # this test targets missing depth, not OS scheduling of process teardown.
+        recorder.options = dict(recorder.options, startup_timeout_s=3.)
         status = self.until(recorder, lambda s: s["state"] == "IDLE")
         self.assertEqual(status["last_result"], "failed")
         self.assertIn("depth", status["error"])

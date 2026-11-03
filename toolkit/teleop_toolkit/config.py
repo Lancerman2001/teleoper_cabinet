@@ -49,6 +49,9 @@ def validate_config(config, motion=False):
             errors.append(f"{section}.{key} 数值无效")
 
     robot = config["robot"]
+    capture_motion_status = robot.get("capture_controller_motion_status", False)
+    if type(capture_motion_status) is not bool:
+        errors.append("robot.capture_controller_motion_status 必须为布尔值")
     cold_test = config["control"].get("gripper_cold_start_test", False)
     cold_start = robot.get("gripper_cold_start", False)
     if type(cold_test) is not bool:
@@ -88,6 +91,17 @@ def validate_config(config, motion=False):
     speedup = config["control"].get("one_shot_speedup_trial", False)
     if type(speedup) is not bool:
         errors.append("control.one_shot_speedup_trial 必须为布尔值")
+    full_function = config["control"].get("full_function_trial", False)
+    if type(full_function) is not bool:
+        errors.append("control.full_function_trial 必须为布尔值")
+    if full_function is True and speedup is True:
+        errors.append("full_function_trial 与 one_shot_speedup_trial 不能同时启用")
+    unlimited_budget = config["control"].get("unlimited_motion_budget", False)
+    if type(unlimited_budget) is not bool:
+        errors.append("control.unlimited_motion_budget 必须为布尔值")
+    if unlimited_budget is True and not (free_workspace_trial and (
+            speedup is True or full_function is True)):
+        errors.append("unlimited_motion_budget 仅允许用于单次 free-workspace speedup 或 full_function 试验")
     verify_before_speedup = config["control"].get("verify_stop_before_speedup", False)
     if type(verify_before_speedup) is not bool:
         errors.append("control.verify_stop_before_speedup 必须为布尔值")
@@ -132,19 +146,82 @@ def validate_config(config, motion=False):
         number("control", key, maximum=1000, integer=True)
     if type(config["control"].get("gripper_enabled")) is not bool:
         errors.append("control.gripper_enabled 必须为布尔值")
+    fine = config['control'].get('fine', {})
+    if not isinstance(fine, dict):
+        errors.append('control.fine 必须为对象')
+    else:
+        for key in ('enabled', 'axes_confirmed'):
+            if type(fine.get(key, False)) is not bool:
+                errors.append(f'control.fine.{key} 必须为布尔值')
+        if fine.get('enabled', False):
+            if config['control'].get('backend') != 'joint' or arm_enabled is not True:
+                errors.append('拨杆精调要求joint后端且arm_enabled=true')
+            if speedup is True or cold_gripper_only:
+                errors.append('拨杆精调不能与提速试验或夹爪冷启动专项同时启用')
+            if motion and fine.get('axes_confirmed') is not True:
+                errors.append('拨杆方向/回中范围尚未只读核对：control.fine.axes_confirmed=false')
+        for key, default, low, high in (
+                ('deadzone', .15, .01, .5), ('response_exponent', 2., 1., 4.),
+                ('linear_speed_m_s', .005, .0001, .04 if full_function is True else .01),
+                ('j6_speed_deg_s', 3., .1, 24. if full_function is True else 6.),
+                ('max_position_lead_m', .002, .0001, .005),
+                ('max_orientation_lead_deg', 2., .1, 3.)):
+            value = fine.get(key, default)
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not np.isfinite(value) or not low <= value <= high):
+                errors.append(f'control.fine.{key} 数值无效')
+        for key, maximum in (('max_linear_speed_m_s', .04),
+                             ('max_angular_speed_deg_s', 24.),
+                             ('max_joint_velocity_deg_s', 24.),
+                             ('max_joint_step_deg', .48)):
+            if key not in fine:
+                continue
+            if full_function is not True:
+                errors.append(f'control.fine.{key} 要求 full_function_trial=true')
+            value = fine[key]
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not np.isfinite(value) or not 0 < value <= maximum):
+                errors.append(f'control.fine.{key} 必须大于0且不超过{maximum}')
+        signs = fine.get('axis_signs', {})
+        if (not isinstance(signs, dict) or set(signs)-{'right_x','right_y','left_x','left_y'}
+                or any(type(v) not in (int, float) or v not in (-1, 1) for v in signs.values())):
+            errors.append('control.fine.axis_signs 仅允许四个摇杆轴且取值为±1')
+    episodes = config["recording"].get("episodes", {})
+    full_function_requirements = (
+        (free_workspace_trial, "one_shot_free_workspace 和 trial_mode"),
+        (config["control"].get("backend") == "joint", "joint 后端"),
+        (arm_enabled is True, "control.arm_enabled=true"),
+        (config["control"].get("gripper_enabled") is True, "control.gripper_enabled=true"),
+        (isinstance(fine, dict) and fine.get("enabled") is True, "control.fine.enabled=true"),
+        (isinstance(episodes, dict) and episodes.get("enabled") is True, "recording.episodes.enabled=true"),
+        (verify_stop is True, "control.verify_grip_stop=true"),
+        (stop_mode == "quick", "robot.stop_mode=quick"),
+        (stop_hold is False, "robot.stop_hold_current_joint=false"),
+    )
+    if full_function is True:
+        for satisfied, requirement in full_function_requirements:
+            if not satisfied:
+                errors.append(f"full_function_trial 要求 {requirement}")
+    full_function_allowed = (full_function is True and speedup is False
+                             and all(item[0] for item in full_function_requirements))
     if cold_gripper_only:
         if arm_enabled is not False:
             errors.append("gripper_cold_start_test 要求 control.arm_enabled 为 false")
         if config["control"].get("gripper_enabled") is not True:
             errors.append("gripper_cold_start_test 要求 control.gripper_enabled 为 true")
-        for key in ("one_shot_free_workspace", "one_shot_speedup_trial",
+        for key in ("one_shot_free_workspace", "one_shot_speedup_trial", "full_function_trial",
                     "verify_grip_stop", "verify_stop_before_speedup"):
             if config["control"].get(key, False) is not False:
                 errors.append(f"gripper_cold_start_test 不允许 control.{key}")
         if stop_hold is not False:
             errors.append("gripper_cold_start_test 不允许 robot.stop_hold_current_joint")
     number("control", "rotation_deadband_deg", inclusive=True)
-    if "motion_budget_s" in config["control"]:
+    if unlimited_budget is True and "motion_budget_s" not in config["control"]:
+        errors.append("unlimited_motion_budget 要求 control.motion_budget_s 显式设为 null")
+    if unlimited_budget is True and config["control"].get("motion_budget_s") is not None:
+        errors.append("unlimited_motion_budget 要求 control.motion_budget_s 设为 null")
+    if "motion_budget_s" in config["control"] and not (
+            unlimited_budget is True and config["control"]["motion_budget_s"] is None):
         number("control", "motion_budget_s")
     for key in ("trigger_on", "trigger_off"):
         number("alignment", key, inclusive=True, maximum=1)
@@ -168,6 +245,18 @@ def validate_config(config, motion=False):
                 "max_joint_velocity_deg_s", "max_joint_step_deg", "max_joint_tracking_error_deg",
                 "max_position_lead_m", "max_orientation_lead_deg", "xr_jump_position_m", "xr_jump_angle_deg"):
         number("safety", key)
+    if "joint_limit_margin_deg" in config["safety"]:
+        number("safety", "joint_limit_margin_deg", inclusive=True, maximum=30)
+    if unlimited_budget is True or full_function is True:
+        guard_name = "full_function_trial" if full_function is True else "unlimited_motion_budget"
+        joint_margin = config["safety"].get("joint_limit_margin_deg", 0)
+        if (isinstance(joint_margin, bool) or not isinstance(joint_margin, (int, float))
+                or not np.isfinite(joint_margin) or joint_margin < 10):
+            errors.append(f"{guard_name} 要求 safety.joint_limit_margin_deg 至少为 10 度")
+        if config["safety"].get("stop_confirmation_timeout_s") != 2:
+            errors.append(f"{guard_name} 要求 safety.stop_confirmation_timeout_s 为 2 秒")
+    if "stop_confirmation_timeout_s" in config["safety"]:
+        number("safety", "stop_confirmation_timeout_s", minimum=.12, maximum=2)
     number("safety", "ik_backtrack_steps", maximum=12, integer=True)
     if config["safety"].get("intent_policy", "hold") not in ("hold", "bounded"):
         errors.append("safety.intent_policy 只能为 hold 或 bounded")
@@ -225,7 +314,7 @@ def validate_config(config, motion=False):
         # Cartesian/joint rates, workspace and duration remain independently bounded.
         if config["control"].get("backend") != "joint":
             errors.append("受限方向试动必须使用 joint 后端")
-        rate_factor = 2 if speedup_allowed else 1
+        rate_factor = 2 if speedup_allowed else (1.5 if full_function_allowed else 1)
         caps = [("control", "scale_factor", 1.0 if free_workspace_trial else .8),
                 ("safety", "max_linear_speed_m_s", .02 * rate_factor),
                 ("safety", "max_angular_speed_deg_s", 6 * rate_factor),
@@ -236,7 +325,9 @@ def validate_config(config, motion=False):
             if not isinstance(raw, (int, float)) or isinstance(raw, bool) or not np.isfinite(raw) or not 0 < raw <= maximum:
                 errors.append(f"受限方向试动要求 {section}.{key} ≤ {maximum}")
         budget = config["control"].get("motion_budget_s", 10)
-        if not isinstance(budget, (int, float)) or isinstance(budget, bool) or not np.isfinite(budget) or not 0 < budget <= 60:
+        if not unlimited_budget and (
+                not isinstance(budget, (int, float)) or isinstance(budget, bool)
+                or not np.isfinite(budget) or not 0 < budget <= 60):
             errors.append("受限方向试动的运动预算必须大于 0 且不超过 60 秒")
         for axis in (() if free_workspace_trial else "xyz"):
             try:

@@ -17,6 +17,10 @@ toolkit/config.local.yaml
 toolkit/config.*.local.yaml
 *.preparation.json
 *.consumed.json
+/toolkit/runs/
+/toolkit/reports/
+/toolkit/config.full-function-run-*.yaml
+/toolkit/config.*-preflight-*/
 
 # Recorded data, device diagnostics and generated results
 /datasets/
@@ -24,6 +28,10 @@ toolkit/config.*.local.yaml
 /checkpoints/
 /calibration/
 /artifacts/
+/archive/
+/manifests/
+/network_diagnostics/
+/rebuild_diagnostics/
 toolkit/verification.json
 toolkit/delivery-status.json
 *.log

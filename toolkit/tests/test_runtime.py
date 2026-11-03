@@ -246,7 +246,7 @@ class LiveLoopMockTests(unittest.TestCase):
 
         source = Source()
         module = SimpleNamespace(InputUnavailable=ValueError,
-                                 RealManBackend=lambda robot_config, motion_enabled: robot,
+                                 RealManBackend=lambda robot_config, motion_enabled, **kwargs: robot,
                                  XrSource=lambda: source)
         return robot, source, module
 
@@ -276,7 +276,7 @@ class LiveLoopMockTests(unittest.TestCase):
                 raise RuntimeError("simulated first send failure")
 
             robot.send_joint = failed_send
-            with patch.dict("sys.modules", {"teleop_toolkit.hardware": module}), patch("builtins.input", return_value="ENABLE"), patch("sys.stdout", new_callable=io.StringIO):
+            with patch.dict("sys.modules", {"teleop_toolkit.hardware": module}), patch("builtins.input", return_value="OK"), patch("sys.stdout", new_callable=io.StringIO):
                 with self.assertRaisesRegex(RuntimeError, "first send failure"):
                     run_live(config, enable_motion=True, seconds=0.4)
             self.assertEqual(robot.stop_count, 1)

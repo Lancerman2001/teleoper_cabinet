@@ -1,31 +1,56 @@
-# 验证状态
+# Validation scope
 
-此记录区分软件回归、真实设备读取及仍待完成的验收。原始现场数据、机器路径、设备标识和动态配置保留在部署机器，不随源码上传。
+The repository contains source and tests, not a deployment's recordings, runtime logs, local configurations, credentials, or device identifiers. Generated reports belong in an ignored local directory or a temporary path.
 
-## 已有现场证据（2026-10-31）
+## Offline release check
 
-- A/B夹爪冷启动专项由操作者实际观察到夹爪开合；该专项的机械臂目标、停止指令发送均为零。
-- D435的RGB、深度、双流均实际短采集；16位深度PNG回读值与输入完全一致。
-- 真实相机配合已知模拟六关节序列，三种模式均完成分段保存和增量核对。
-- 独立3秒真实相机＋真实机械臂只读联测：146组六轴反馈、145组相邻增量、89张RGB及90张深度；没有发送执行器指令。这不是受控机械臂运动验收。
-- 连续30秒真实D435双流＋模拟关节测试：899张RGB、897张深度、1479组状态；全部1796帧有明确估计配对，索引有序。PC接收均值约RGB29.98、depth29.95FPS；发现1次深度帧号跳跃，原因未归属到某层；2帧因正式起点边界丢弃，零状态队列丢样，零无配对帧。
-- 启动暂态曾出现深度帧号重置和首深度延后；当前采用每路连续至少3帧、新鲜度与计数／时间段检查，再发布READY。
+Run the final staged source tree with the documented interpreter and dependencies:
 
-## 软件回归
+```bash
+python -m pip check
+./teleop.sh --help
+./teleop.sh verify --report /tmp/teleop-release-verification.json
+./teleop.sh demo --dry-run --output /tmp/teleop-release-demo
+./run_in_env.sh python -c 'import pyrealsense2'
+```
 
-上传版本已在独立源码目录重新运行416项完整回归，结果保存为本目录下的 [validation_snapshot.json](validation_snapshot.json)。该轮依赖复用现有隔离环境，SDK、网络通信和相机通过假设备测试；未为回归初始化实际硬件。
+The suite exercises coordinate mapping, planning and IK constraints, per-stick arbitration, coarse/fine switching, stop/rearm gates, confirmation handling, one-shot profile generation, gripper SDK boundaries, recording controls, RGB reset on observable reconnect, process/queue handling, joint deltas, estimated timestamp pairing, encoding, and failure cleanup.
 
-回归涵盖停止优先级和恢复门禁、SDK边界、PICO左键缓存读数、连接代次、RGB刷新、模式锁、spawn进程、关节增量、数据配对、图像保存及故障收尾。测试夹具保留必要的记录反馈数值；其路径标签经过脱敏。
+Synthetic execution validates software behavior. It does not initialize actual camera/robot/VR devices, establish physical stopping distance, validate a workspace, or certify a deployment. The local test result must be checked rather than inferred from a README test count.
 
-为核对安装迁移，另以系统Python3.10.12新建独立venv，安装全部固定Python依赖、从干净固定提交重新构建XR原生库与Python绑定。7包导入、原生库加载、`pip check`和416项回归再次通过，结果见[installation_snapshot.json](installation_snapshot.json)。此次主机已有系统库与udev；因缺少系统venv包，用经过官方哈希核验的pip wheel引导新venv，没有执行系统包安装或任何设备／服务初始化。具体范围见[环境说明](ENVIRONMENT.md)。
+`demo --dry-run` requires zero actuator transmissions. `demo` without that flag can issue commands only to its simulated backend. In contrast, the `dry-run` command reads real robot/VR devices and is not an offline substitute.
 
-## 未完成的验收
+## Site acceptance before enabling motion
 
-- PICO4U左手逐键物理回读及真实退出／重连流程。
-- 受控真实关节运动期间的数据增量与图像对应检查。
-- 相机—机械臂有效时间偏差、抖动、漂移和空间变换标定。
-- 当前停止策略的物理超调复测、逐档提速与跟手效果。
-- 双相机与网络推送的持续压力测试。
-- 全新机器从零安装及跨SDK／操作系统组合兼容性。
+A deployer must verify the actual combination of hardware, firmware, native libraries, PC Service, and headset client:
 
-SDK的VR连接ID缺失，因此逻辑只识别可观察的输入流换代。极短且时间戳连续的重连不能据此保证识别。控制器反馈也没有实际采样时间戳，查询中点不能当作已知物理采样时刻。
+1. Confirm controller address, six-axis model, current work/tool frames, joint limits, tool offset, and physical emergency-stop function.
+2. Read robot feedback without actuation; check timestamps, units, active frames, and FK agreement. Restore communication before proceeding after SDK errors.
+3. Inspect all PICO buttons and stick directions with the arm disconnected from command generation. Check freshness, release detection, neutral ranges, and real reconnect behavior.
+4. Initialize the gripper separately and confirm online, enabled, error-free feedback. The gripper-only entry must keep arm targets and arm-stop calls at zero.
+5. Establish a clear operating area and suitable constraints. Validate coarse alignment, low-speed motion, fine Tool Z/Y and World Z directions, J6 sign, and mode switching.
+6. Measure physical stopping and post-release movement at the intended speed. Confirm input loss and loss of tracking stop command generation. Test the physical emergency stop independently of this software.
+7. Validate the selected camera mode and USB link, actual robot states, joint deltas, write throughput, interrupted-episode cleanup, and available disk space.
+8. Measure temporal error and perform camera-to-robot spatial calibration for the intended dataset. Timestamp fields and factory camera extrinsics alone do not establish that calibration.
+
+The full-function trial has unlimited total duration and no Cartesian workspace box. These options do not provide obstacle avoidance and must be reviewed for each site. Software stop confirmation is a sampled stability check, not a physical stop-distance bound or safety-rated stop.
+
+## Recording acceptance
+
+Check that saved mode/stream profiles match the request, depth PNG values round-trip as raw uint16 with the correct scale, frame indices and status references exist, and incomplete or unpaired data is reported explicitly. `data_complete` is a software file/pairing result, not a guarantee of zero sensor loss or useful demonstrations.
+
+Reconnect detection is inferred from observable timestamp behavior because the SDK does not supply a true connection identifier. Very short reconnects with continuous timestamps may remain indistinguishable. State timestamps are estimated from host-side queries; physical synchronization precision must be measured separately.
+
+## Publication check
+
+Before a commit or push:
+
+- Review the staged file allowlist and diff, including deleted or renamed paths.
+- Include only necessary source, tests, generic templates, dependency specifications, and documentation/notices.
+- Exclude local configurations, confirmed site settings, addresses/serials, credentials, environment files, SDK binaries, datasets, logs, reports, runtime profiles, consumption markers, calibration, and historical experiment records.
+- Check generic templates still use placeholders and unconfirmed motion settings, and the environment launcher remains portable.
+- Run the offline checks against the exact staged release, with the same files that will be published.
+
+Run `./run_in_env.sh python scripts/check_release.py` before staging and again after staging. It enforces the source/documentation allowlist and checks common secret patterns, machine paths, and generic configuration defaults. Review the staged diff as well; pattern matching is not a complete security audit.
+
+This project does not provide web accounts or an authenticated internet-facing control service. Do not add exposed control endpoints, plaintext credential stores, or default credentials as a deployment shortcut.

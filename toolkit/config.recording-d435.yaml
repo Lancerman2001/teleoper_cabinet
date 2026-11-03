@@ -1,5 +1,5 @@
-# Example only: copy to an ignored local configuration and set your controller IP.
-# 192.0.2.1 is a documentation placeholder. All site confirmations must be redone.
+# Portable example. Copy to an ignored *.local.yaml and review for your site.
+# The controller address is a documentation placeholder; live confirmations are disabled.
 robot:
   ip: 192.0.2.1
   port: 8080

@@ -98,6 +98,19 @@ class CommandTrajectoryTests(unittest.TestCase):
         self.assertGreater(np.linalg.norm(result.pose.position), .0003)
         self.assertLessEqual(np.abs(np.diff(commands, axis=0)).max(), .04 + 1e-9)
 
+    def test_joint_limit_margin_rejects_ik_targets_inside_hard_but_outside_soft_limit(self):
+        planner = self.planner(joint_limit_margin_deg=2, max_position_lead_m=.2,
+                               max_joint_tracking_error_deg=10)
+        current = np.zeros(6)
+        measured_pose = measured(current)
+        outside_soft = Pose(np.array([.09, 0, 0]), euler_to_quat([0, 0, 0]))
+        inside_soft = Pose(np.array([.07, 0, 0]), euler_to_quat([0, 0, 0]))
+        self.assertEqual(planner._candidate_solution(outside_soft, measured_pose, current, 20)[0],
+                         "joint_limit")
+        status, solution = planner._candidate_solution(inside_soft, measured_pose, current, 20)
+        self.assertEqual(status, "accepted")
+        self.assertLessEqual(np.max(np.abs(solution)), 8)
+
     def test_ik_seed_follows_accepted_command_and_at_target_does_not_snap_to_feedback(self):
         seeds = []
 

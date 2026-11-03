@@ -93,6 +93,25 @@ class StopMonitorTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'previously failed'):
             monitor.request(BASE + 51 * STEP)
 
+    def test_two_second_deadline_allows_motion_to_settle_after_one_second(self):
+        monitor = self.monitor(np.zeros(6), timeout_s=2)
+        self.assertEqual(monitor.deadline_ns, BASE + 2_000_000_000)
+        result = None
+        # Joint 1 keeps moving through 1.18 s; it then settles and must still
+        # provide a complete 120 ms stable feedback window before the deadline.
+        for i in range(67):
+            q = np.zeros(6)
+            q[0] = min(i, 59) * .01 if i < 60 else .59
+            events = monitor.observe(q, BASE + i * STEP)
+            if events:
+                result = events[0]
+                break
+        self.assertIsNotNone(result)
+        self.assertEqual(result['event'], 'stop_confirmed')
+        self.assertGreater(result['elapsed_ms'], 1000)
+        self.assertLess(result['elapsed_ms'], 2000)
+        self.assertEqual(result['confirmation_timeout_ms'], 2000)
+
     def test_motion_then_settling_confirms_only_after_a_stable_feedback_window(self):
         monitor = self.monitor(np.zeros(6))
         result = None
@@ -194,7 +213,7 @@ class StopMonitorTests(unittest.TestCase):
 
     def test_weaker_or_impossible_confirmation_configuration_is_rejected(self):
         for kwargs in ({'stable_window_s': .1}, {'stable_range_deg': .03},
-                       {'min_samples': 2}, {'timeout_s': .12}, {'timeout_s': 2},
+                       {'min_samples': 2}, {'timeout_s': .12}, {'timeout_s': 2.01},
                        {'max_sample_gap_s': float('inf')}):
             with self.subTest(kwargs=kwargs):
                 with self.assertRaises(ValueError):

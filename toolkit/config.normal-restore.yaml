@@ -1,0 +1,80 @@
+# Portable example. Copy to an ignored *.local.yaml and review for your site.
+# The controller address is a documentation placeholder; live confirmations are disabled.
+robot:
+  ip: 192.0.2.1
+  port: 8080
+  model: RML63III-6FB
+  stop_mode: quick
+  stop_hold_current_joint: false
+control:
+  backend: joint
+  arm_enabled: true
+  trial_mode: false
+  motion_budget_s: 10
+  rate_hz: 50
+  scale_factor: 1.0
+  grip_threshold: 0.9
+  rotation_deadband_deg: 1.0
+  rotation_alpha: 0.25
+  gripper_enabled: true
+  gripper_open: 1000
+  gripper_close: 1
+  gripper_rate_hz: 10
+alignment:
+  trigger_on: 0.8
+  trigger_off: 0.2
+  xr_axis_convention:
+  - - 1
+    - 0
+    - 0
+  - - 0
+    - 1
+    - 0
+  - - 0
+    - 0
+    - 1
+  tool_axes_in_controller:
+  - - 1
+    - 0
+    - 0
+  - - 0
+    - -1
+    - 0
+  - - 0
+    - 0
+    - -1
+safety:
+  axes_confirmed: false
+  emergency_stop_confirmed: false
+  xr_timeout_ms: 200
+  startup_timeout_s: 15
+  xr_jump_position_m: 0.15
+  xr_jump_angle_deg: 60
+  max_linear_speed_m_s: 0.03
+  max_angular_speed_deg_s: 9.0
+  max_joint_velocity_deg_s: 12.0
+  max_joint_step_deg: 0.24
+  max_joint_tracking_error_deg: 5
+  max_position_lead_m: 0.05
+  max_orientation_lead_deg: 20
+  ik_backtrack_steps: 5
+  workspace:
+    x:
+      min: null
+      max: null
+    y:
+      min: null
+      max: null
+    z:
+      min: null
+      max: null
+  stop_confirmation_timeout_s: 2.0
+  joint_limit_margin_deg: 10
+recording:
+  root: ../datasets
+  camera:
+    enabled: false
+    source: 0
+    width: 640
+    height: 480
+    fps: 15

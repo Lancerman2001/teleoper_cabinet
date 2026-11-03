@@ -46,6 +46,24 @@ class SpeedupProfileTests(unittest.TestCase):
         self.assertEqual(config['control']['scale_factor'], 1)
         self.assertEqual(config['control']['motion_budget_s'], 60)
 
+    def test_unlimited_duration_is_single_shot_and_requires_two_second_stop_and_joint_margin(self):
+        config = self.fast()
+        config['control'].update(unlimited_motion_budget=True, motion_budget_s=None)
+        config['safety'].update(stop_confirmation_timeout_s=2.0, joint_limit_margin_deg=10)
+        validate_config(config, motion=True)
+        for change in (
+                lambda c: c['control'].update(motion_budget_s=60),
+                lambda c: c['safety'].update(stop_confirmation_timeout_s=1.9),
+                lambda c: c['safety'].update(joint_limit_margin_deg=9.9),
+                lambda c: c['control'].update(one_shot_speedup_trial=False),
+                lambda c: c['control'].pop('motion_budget_s')):
+            candidate = self.fast()
+            candidate['control'].update(unlimited_motion_budget=True, motion_budget_s=None)
+            candidate['safety'].update(stop_confirmation_timeout_s=2.0, joint_limit_margin_deg=10)
+            change(candidate)
+            with self.assertRaises(ValueError):
+                validate_config(candidate, motion=True)
+
     def test_double_caps_cannot_be_exceeded(self):
         for key, maximum in RATES.items():
             with self.subTest(key=key):

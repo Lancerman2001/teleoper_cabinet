@@ -6,24 +6,24 @@ teleop_repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
     cat <<'EOF'
-用法: ./run_in_env.sh 命令 [参数...]
+Usage: ./run_in_env.sh COMMAND [ARGS...]
 
-在本仓库目录中执行命令，并隔离继承的 ROS/Python 搜索路径。
-环境变量：
-  TELEOP_ENV_PREFIX       Python 环境目录，默认本仓库的 .venv
-  TELEOP_PYTHON           可选的解释器路径，覆盖环境中的 bin/python
-  TELEOP_XR_LIB           原生 XR SDK 库目录，默认本仓库的
-                         third_party_src/XRoboToolkit-PC-Service-Pybind/lib
-  TELEOP_EXTRA_PYTHONPATH 可选的额外 Python 搜索路径，以冒号分隔
+Run a command from this repository with inherited ROS/Python paths removed.
+Environment variables:
+  TELEOP_ENV_PREFIX       Python environment directory; defaults to .venv here
+  TELEOP_PYTHON           Optional interpreter overriding ENV_PREFIX/bin/python
+  TELEOP_XR_LIB           Native XR SDK library directory; defaults to
+                         third_party_src/XRoboToolkit-PC-Service-Pybind/lib here
+  TELEOP_EXTRA_PYTHONPATH Optional colon-separated extra Python search paths
 
-只指定 TELEOP_PYTHON 时，环境目录由解释器所在 bin 目录的父目录推导。
-额外 Python 搜索路径请使用绝对路径。
-示例:
+If only TELEOP_PYTHON is set, the environment prefix is inferred from its bin directory.
+Use absolute paths for additional Python search locations.
+Examples:
   ./run_in_env.sh python --version
   TELEOP_ENV_PREFIX=/path/to/env ./run_in_env.sh python -m pip check
   TELEOP_PYTHON=/path/to/env/bin/python ./teleop.sh --help
 
-不传命令时只显示说明，不启动遥操作或连接设备。
+Without a command, show usage without starting teleoperation or connecting devices.
 EOF
 }
 
@@ -39,7 +39,7 @@ teleop_env_prefix="${TELEOP_ENV_PREFIX:-$teleop_repo_root/.venv}"
 teleop_python_override="${TELEOP_PYTHON:-}"
 teleop_python_request="${teleop_python_override:-$teleop_env_prefix/bin/python}"
 if ! teleop_python_path="$(command -v -- "$teleop_python_request")" || [[ ! -x "$teleop_python_path" || -d "$teleop_python_path" ]]; then
-    printf '找不到可执行的 Python。请先创建本仓库 .venv，或指定 TELEOP_ENV_PREFIX=/path/to/env 或 TELEOP_PYTHON=/path/to/python。\n' >&2
+    printf 'Python executable not found. Create .venv here or set TELEOP_ENV_PREFIX=/path/to/env or TELEOP_PYTHON=/path/to/python.\n' >&2
     exit 1
 fi
 teleop_python_dir="$(cd -- "$(dirname -- "$teleop_python_path")" && pwd)"

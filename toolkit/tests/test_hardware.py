@@ -9,7 +9,7 @@ from unittest.mock import patch
 import numpy as np
 from Robotic_Arm import rm_robot_interface as vendor
 
-from teleop_toolkit.hardware import InputUnavailable, RealManBackend, XrSource
+from teleop_toolkit.hardware import InputUnavailable, RealManBackend, RearmEvidenceExpired, XrSource
 from teleop_toolkit.math3d import Pose
 
 
@@ -84,6 +84,9 @@ class FakeArm:
 
     def rm_delete_robot_arm(self):
         self.deleted += 1
+        return 0
+
+    def rm_destroy(self):
         return 0
 
 
@@ -286,15 +289,107 @@ class BackendTests(unittest.TestCase):
         backend.send_joint(arm.state['joint'])
         self.assertEqual([w[0] for w in arm.writes], ['quick_stop', 'joint'])
 
+    def test_two_second_stop_confirmation_can_rearm_after_motion_settles_late(self):
+        from teleop_toolkit.stop_monitor import StopMonitor
+        backend, arm = self.stopping_backend()
+        backend.stop_confirmation_timeout_s = 2.0
+        backend.stop()
+        report = backend.last_stop_report
+        monitor = StopMonitor(timeout_s=2)
+        monitor.request(report['stop_started_ns']-1, np.zeros(6))
+        monitor.acknowledge(report['stop_sdk_returned_ns'])
+        event = None
+        ack = report['stop_sdk_returned_ns']
+        for i in range(67):
+            q = np.zeros(6)
+            q[0] = min(i, 59) * .01 if i < 60 else .59
+            events = monitor.observe(q, ack+i*20_000_000, sample_timestamp_ns=ack+i*20_000_000)
+            if events:
+                event = events[0]
+                break
+        self.assertIsNotNone(event)
+        self.assertEqual(event['event'], 'stop_confirmed')
+        self.assertGreater(event['elapsed_ms'], 1000)
+        with patch('teleop_toolkit.hardware.time.monotonic_ns', return_value=event['pc_monotonic_ns']+1):
+            backend.resume_arm_motion(event)
+        self.assertFalse(backend._arm_stop_latched)
+        self.assertEqual([w[0] for w in arm.writes], ['quick_stop'])
+
     def test_old_confirmation_cannot_rearm_even_if_stop_generation_matches(self):
         backend, arm = self.stopping_backend()
         backend.stop()
         event = self.confirmation(backend)
         with patch('teleop_toolkit.hardware.time.monotonic_ns', return_value=event['pc_monotonic_ns']+81_000_000):
-            with self.assertRaises(PermissionError):
+            with self.assertRaises(RearmEvidenceExpired):
                 backend.resume_arm_motion(event)
         self.assertTrue(backend._arm_stop_latched)
         self.assertEqual([w[0] for w in arm.writes], ['quick_stop'])
+
+    def test_rearm_freshness_boundary_retains_latch_and_reports_expiry(self):
+        # Reproduce the recorded 81.816675 ms failure without hardware. Valid
+        # fresh evidence still clears only the local latch, including at 80 ms.
+        for age_ns in (79_000_000, 80_000_000, 80_000_001, 81_816_675):
+            with self.subTest(age_ns=age_ns):
+                backend, arm = self.stopping_backend()
+                backend.stop()
+                event = self.confirmation(backend)
+                sample = event['confirmed_sample_timestamp_ns']
+                now = sample + age_ns
+                with patch('teleop_toolkit.hardware.time.monotonic_ns', return_value=now):
+                    if age_ns <= 80_000_000:
+                        backend.resume_arm_motion(event)
+                        self.assertFalse(backend._arm_stop_latched)
+                    else:
+                        with self.assertRaises(RearmEvidenceExpired) as error:
+                            backend.resume_arm_motion(event)
+                        self.assertEqual(error.exception.sample_timestamp_ns, sample)
+                        self.assertEqual(error.exception.checked_at_ns, now)
+                        self.assertEqual(error.exception.age_ns, age_ns)
+                        self.assertEqual(error.exception.max_age_ns, 80_000_000)
+                        self.assertTrue(backend._arm_stop_latched)
+                self.assertEqual([w[0] for w in arm.writes], ['quick_stop'])
+
+    def test_expiry_cannot_hide_corrupt_rearm_evidence(self):
+        for field, value in (('window_sample_count', 2),
+                             ('max_joint_range_deg', .021),
+                             ('event', 'stop_requested')):
+            with self.subTest(field=field):
+                backend, arm = self.stopping_backend()
+                backend.stop()
+                event = self.confirmation(backend)
+                now = event['confirmed_sample_timestamp_ns'] + 81_816_675
+                event[field] = value
+                with patch('teleop_toolkit.hardware.time.monotonic_ns', return_value=now):
+                    with self.assertRaises(PermissionError) as error:
+                        backend.resume_arm_motion(event)
+                self.assertNotIsInstance(error.exception, RearmEvidenceExpired)
+                self.assertTrue(backend._arm_stop_latched)
+                self.assertEqual([w[0] for w in arm.writes], ['quick_stop'])
+
+    def test_future_confirmation_is_invalid_not_recoverable_expiry(self):
+        backend, arm = self.stopping_backend()
+        backend.stop()
+        event = self.confirmation(backend)
+        with patch('teleop_toolkit.hardware.time.monotonic_ns',
+                   return_value=event['pc_monotonic_ns'] - 1):
+            with self.assertRaises(PermissionError) as error:
+                backend.resume_arm_motion(event)
+        self.assertNotIsInstance(error.exception, RearmEvidenceExpired)
+        self.assertTrue(backend._arm_stop_latched)
+        self.assertEqual([w[0] for w in arm.writes], ['quick_stop'])
+
+    def test_expired_evidence_from_previous_stop_is_not_recoverable_expiry(self):
+        backend, arm = self.stopping_backend()
+        backend.stop()
+        event = self.confirmation(backend)
+        later = event['confirmed_sample_timestamp_ns'] + 81_816_675
+        with patch('teleop_toolkit.hardware.time.monotonic_ns', return_value=later):
+            backend.stop()
+            with self.assertRaises(PermissionError) as error:
+                backend.resume_arm_motion(event)
+        self.assertNotIsInstance(error.exception, RearmEvidenceExpired)
+        self.assertTrue(backend._arm_stop_latched)
+        self.assertEqual([w[0] for w in arm.writes], ['quick_stop', 'quick_stop'])
 
     def test_fresh_rearm_window_requires_a_timely_original_stop_confirmation(self):
         backend, arm = self.stopping_backend()

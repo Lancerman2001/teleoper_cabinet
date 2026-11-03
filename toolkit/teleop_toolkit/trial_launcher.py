@@ -1,0 +1,105 @@
+"""Create a fresh full-function trial without reusing one-shot authority."""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime
+import fcntl
+from pathlib import Path
+import sys
+import uuid
+
+import yaml
+
+from .config import load_config, validate_config
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_TEMPLATE = ROOT / 'config.full-function.template.yaml'
+DEFAULT_OUTPUT_DIR = ROOT / 'runs'
+
+
+def prepare_full_function_profile(template_path, output_dir):
+    """Validate the template as supplied and write an exclusive, unique copy.
+
+    Confirmation fields and all motion limits are preserved. Consumed markers
+    of old profiles are history, so none are read, removed, or overwritten.
+    """
+    template = Path(template_path).expanduser().resolve()
+    config = load_config(template)
+    validate_config(config, motion=True)
+    control, recording = config['control'], config['recording']
+    required = (control.get('arm_enabled') is True,
+                control.get('gripper_enabled') is True,
+                control.get('fine', {}).get('enabled') is True,
+                recording.get('episodes', {}).get('enabled') is True,
+                control.get('one_shot_free_workspace') is True,
+                control.get('trial_mode') is True)
+    if not all(required):
+        raise ValueError('全功能模板必须启用机械臂、夹爪、精调、分段录像和单次试验模式')
+    restore = Path(control['one_shot_restore_config']).expanduser()
+    restore = (template.parent / restore if not restore.is_absolute() else restore).resolve()
+    if restore == template:
+        raise ValueError('单次试验模板不能同时作为普通恢复配置')
+    normal = load_config(restore)
+    if normal['control'].get('one_shot_free_workspace', False):
+        raise ValueError('普通恢复配置不能是单次试验配置')
+    control['one_shot_restore_config'] = str(restore)
+    config.pop('_config_path', None)
+    destination = Path(output_dir).expanduser().resolve()
+    destination.mkdir(parents=True, exist_ok=True)
+    name = ('config.full-function-run-' + datetime.now().strftime('%Y%m%dT%H%M%S%f')
+            + '-' + uuid.uuid4().hex[:8] + '.yaml')
+    profile = destination / name
+    with profile.open('x', encoding='utf-8') as stream:
+        yaml.safe_dump(config, stream, allow_unicode=True, sort_keys=False)
+    return profile
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='生成新的全功能单次配置，并保留OK确认（不区分大小写）')
+    parser.add_argument('--prepare-only', action='store_true', help='仅生成和校验配置，不连接设备或启动控制')
+    parser.add_argument('--template', default=str(DEFAULT_TEMPLATE))
+    parser.add_argument('--output-dir', default=str(DEFAULT_OUTPUT_DIR))
+    args = parser.parse_args(argv)
+    try:
+        output = Path(args.output_dir).expanduser().resolve()
+        output.mkdir(parents=True, exist_ok=True)
+        # The descriptor remains open throughout the CLI session. An old lock
+        # file is harmless; the kernel releases the lock when the process ends.
+        with (output / '.full-function-launch.lock').open('a', encoding='utf-8') as lock:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError('已有通过此入口启动的测试正在运行，请先在原终端正常结束') from None
+            profile = prepare_full_function_profile(args.template, output)
+            config = load_config(profile)
+            print(f'本次全功能单次配置：{profile}', flush=True)
+            print(f'速度及角速度配置模板：{Path(args.template).expanduser().resolve()}', flush=True)
+            print('机械臂、夹爪A/B、拨杆精调和左手分段录像均启用；录像初始模式='
+                  + config['recording']['episodes'].get('mode', 'rgb'), flush=True)
+            if config['control'].get('unlimited_motion_budget', False):
+                print('本轮运动总时长不限，结束时松开Grip并等停稳后按Ctrl+C；输入失效、限位和停稳保护继续生效。', flush=True)
+            else:
+                print(f"首次运动起预算{config['control'].get('motion_budget_s', 10)}秒（含停顿）。", flush=True)
+            safety, fine = config['safety'], config['control']['fine']
+            print(f"粗定位上限：{safety['max_linear_speed_m_s']*1000:g}mm/s、"
+                  f"{safety['max_angular_speed_deg_s']:g}°/s；精调上限："
+                  f"{fine.get('linear_speed_m_s', .005)*1000:g}mm/s、"
+                  f"J6 {fine.get('j6_speed_deg_s', 3.):g}°/s。", flush=True)
+            print('按左实体Y切精调，按住右侧Grip后拨杆。', flush=True)
+            if args.prepare_only:
+                print('仅准备完成；未连接设备、未输入OK、未领取单次配置。', flush=True)
+                return 0
+            from . import cli
+            result = cli.main(['--config', str(profile), 'run', '--enable-motion'])
+            return result if isinstance(result, int) else 0
+    except KeyboardInterrupt:
+        print('已取消。', file=sys.stderr)
+        return 130
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f'错误：{exc}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

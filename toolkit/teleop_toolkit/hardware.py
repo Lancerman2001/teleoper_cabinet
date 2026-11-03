@@ -6,14 +6,18 @@ instance or change active controller frames during a running session.
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 import importlib
+import socket
+import threading
 import time
 from typing import Any
 
 import numpy as np
 
 from .math3d import Pose, angle_between, pose_from_controller
+from .errors import RearmEvidenceExpired
 
 
 class InputUnavailable(ValueError):
@@ -163,6 +167,75 @@ class XrSource:
             result["pc_read_ns"] = result["stream_pc_read_ns"] = received
         return result
 
+    def read_motion_controls(self) -> dict:
+        """Read optional fine-control axes without altering the pose input path.
+
+        Cached getters are not one atomic SDK packet. Only a read bracketed by
+        the same positive SDK timestamp is valid. A forward timestamp change
+        permits at most two immediate retries of the complete read; malformed
+        input or a timestamp regression never retries. A caller must additionally
+        check timestamp progression, age, real button release and stick neutral
+        before authorizing motion; zero axes alone do not establish readiness.
+        Missing or malformed optional getters invalidate this sample rather
+        than failing the independent coarse-control or recording adapters.
+        """
+        if not self.connected:
+            raise RuntimeError("XR source is not connected")
+        result = {"timestamp_ns": 0, "pc_read_ns": 0, "valid": False,
+                  "stream_timestamp_ns": 0, "stream_pc_read_ns": 0,
+                  "right_axis": None, "left_axis": None, "left_y": None,
+                  "read_attempts": 0, "coherence_retries": 0}
+        try:
+            previous_after = None
+            for attempt in range(1, 4):
+                result.update(read_attempts=attempt, coherence_retries=attempt-1)
+                before = self._sdk.get_time_stamp_ns()
+                if isinstance(before, (int, np.integer)) and not isinstance(before, (bool, np.bool_)):
+                    result["stream_timestamp_ns"] = int(before)
+                if (isinstance(before, (bool, np.bool_))
+                        or not isinstance(before, (int, np.integer)) or before <= 0):
+                    raise ValueError("Motion controls SDK timestamp must be a positive integer")
+                if previous_after is not None and before < previous_after:
+                    raise ValueError("Motion controls SDK timestamp regressed between read attempts")
+                right_axis = self._sdk.get_right_axis()
+                left_axis = self._sdk.get_left_axis()
+                left_y = self._sdk.get_Y_button()
+                after = self._sdk.get_time_stamp_ns()
+                if isinstance(after, (int, np.integer)) and not isinstance(after, (bool, np.bool_)):
+                    result["stream_timestamp_ns"] = int(after)
+                if (isinstance(after, (bool, np.bool_))
+                        or not isinstance(after, (int, np.integer)) or after <= 0):
+                    raise ValueError("Motion controls SDK timestamp must be a positive integer")
+                result["timestamp_ns"] = int(after)
+                if after < before:
+                    raise ValueError("Motion controls SDK timestamp regressed during read")
+                axes = []
+                for name, value in (("right_axis", right_axis), ("left_axis", left_axis)):
+                    raw = np.asarray(value)
+                    if raw.shape != (2,):
+                        raise ValueError(f"{name} must contain exactly two axes")
+                    if any(isinstance(component, (bool, np.bool_))
+                           or not isinstance(component, (int, float, np.integer, np.floating))
+                           or not np.isfinite(component) or not -1 <= component <= 1
+                           for component in value):
+                        raise ValueError(f"{name} must contain finite numbers in [-1,1]")
+                    axes.append([float(component) for component in value])
+                if not isinstance(left_y, (bool, np.bool_, int, np.integer)) or left_y not in (0, 1):
+                    raise ValueError("Motion controls left Y must be a boolean or integer 0/1")
+                if before != after:
+                    if attempt == 3:
+                        raise ValueError("SDK timestamp changed during motion controls read")
+                    previous_after = after
+                    continue
+                result.update(valid=True, right_axis=axes[0], left_axis=axes[1], left_y=bool(left_y))
+                break
+        except Exception as exc:
+            result["error"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            received = time.monotonic_ns()
+            result["pc_read_ns"] = result["stream_pc_read_ns"] = received
+        return result
+
     def close(self) -> None:
         if self.connected:
             self.connected = False
@@ -172,7 +245,14 @@ class XrSource:
 class RealManBackend:
     """Six-axis manufacturer IK with controller feedback and explicit writes."""
 
-    def __init__(self, robot_config: dict, motion_enabled: bool = False, *, sdk: Any = None):
+    def __init__(self, robot_config: dict, motion_enabled: bool = False, *, sdk: Any = None,
+                 stop_confirmation_timeout_s: float = 1.0):
+        if (isinstance(stop_confirmation_timeout_s, bool)
+                or not isinstance(stop_confirmation_timeout_s, (int, float))
+                or not np.isfinite(stop_confirmation_timeout_s)
+                or not .12 < stop_confirmation_timeout_s <= 2):
+            raise ValueError("stop_confirmation_timeout_s must be >0.12 and <=2 seconds")
+        self.stop_confirmation_timeout_s = float(stop_confirmation_timeout_s)
         self.config = dict(robot_config)
         if self.config.get("model", "RML63III-6FB") != "RML63III-6FB":
             raise ValueError("Only the verified RML63III-6FB manufacturer algorithm is supported")
@@ -198,6 +278,18 @@ class RealManBackend:
         self.last_stop_report: dict | None = None
         self._joint_command_attempted = False
         self._arm_stop_latched = False
+        capture_status = self.config.get("capture_controller_motion_status", False)
+        if type(capture_status) is not bool:
+            raise ValueError("capture_controller_motion_status must be a boolean")
+        self.capture_controller_motion_status = capture_status
+        self._motion_status_lock = threading.Lock()
+        self._motion_status_latest: dict | None = None
+        self._motion_status_events = deque(maxlen=1024)
+        self._motion_status_ready = threading.Event()
+        self._motion_status_callback = None
+        self._motion_status_original_push: dict | None = None
+        self._motion_status_push_may_be_modified = False
+        self._motion_status_capture_metadata = {"enabled": False}
 
     def connect(self) -> dict:
         if self.connected:
@@ -205,12 +297,21 @@ class RealManBackend:
         self._joint_command_attempted = False
         self._arm_stop_latched = False
         self.last_stop_report = None
+        with self._motion_status_lock:
+            self._motion_status_latest = None
+            self._motion_status_events.clear()
+        self._motion_status_ready.clear()
+        self._motion_status_callback = None
+        self._motion_status_original_push = None
+        self._motion_status_push_may_be_modified = False
+        self._motion_status_capture_metadata = {"enabled": False}
+        self.metadata = {}
         if self._sdk is None:
             self._sdk = importlib.import_module("Robotic_Arm.rm_robot_interface")
         sdk = self._sdk
         try:
             self.arm = sdk.RoboticArm(sdk.rm_thread_mode_e.RM_TRIPLE_MODE_E)
-            handle = self.arm.rm_create_robot_arm(self.config.get("ip", "192.168.1.18"), int(self.config.get("port", 8080)))
+            handle = self.arm.rm_create_robot_arm(self.config["ip"], int(self.config.get("port", 8080)))
             if handle is None or getattr(handle, "id", -1) < 0:
                 raise ConnectionError("Could not connect to RealMan controller")
             self.connected = True
@@ -219,6 +320,8 @@ class RealManBackend:
             info = _read_result(self.arm.rm_get_arm_software_info(), "rm_get_arm_software_info")
             if not isinstance(info, dict) or info.get("product_version") != self.config.get("model", "RML63III-6FB"):
                 raise RuntimeError(f"Controller model does not match configured algorithm: {info!r}")
+            if self.capture_controller_motion_status:
+                self._enable_controller_motion_status_capture()
             work = _read_result(self.arm.rm_get_current_work_frame(), "rm_get_current_work_frame")
             tool = _read_result(self.arm.rm_get_current_tool_frame(), "rm_get_current_tool_frame")
             dh = _read_result(self.arm.rm_get_DH_data(), "rm_get_DH_data")
@@ -259,6 +362,7 @@ class RealManBackend:
                 "stop_mode": self.config.get("stop_mode", "slow"),
                 "stop_hold_current_joint": self.config.get("stop_hold_current_joint", False),
                 "xr_tracking_validity_available": False,
+                "controller_motion_status_capture": dict(self._motion_status_capture_metadata),
             }
             if self.motion_enabled and not fk_matches:
                 raise RuntimeError(f"Offline FK disagrees with controller pose; verify tool/work frames and model: {self.metadata['fk_check']}")
@@ -273,6 +377,148 @@ class RealManBackend:
         pose = _vector(data.get("pose"), 6, "active frame pose")
         values = _vector([data.get(key, 0) for key in ("payload", "x", "y", "z")], 4, "frame payload")
         return self._sdk.rm_frame_t(frame_name=data["name"], pose=pose.tolist(), payload=float(values[0]), x=float(values[1]), y=float(values[2]), z=float(values[3]))
+
+    def _local_route_ip(self) -> str:
+        """Find the local address used to reach the controller without sending data."""
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect((self.config["ip"], int(self.config.get("port", 8080))))
+            return str(sock.getsockname()[0])
+        finally:
+            sock.close()
+
+    def _on_realtime_arm_state(self, state) -> None:
+        """Tiny ctypes callback: copy only status and host receipt time."""
+        received_ns = time.monotonic_ns()
+        try:
+            error_code = int(state.errCode)
+            status_code = int(state.arm_current_status)
+            try:
+                status_name = self._sdk.rm_udp_arm_current_status_e(status_code).name
+            except (AttributeError, TypeError, ValueError):
+                status_name = "UNKNOWN"
+            sample = {"arm_current_status": status_code,
+                      "arm_current_status_name": status_name,
+                      "errCode": error_code,
+                      "pc_received_monotonic_ns": received_ns}
+        except Exception as exc:
+            sample = {"callback_error": f"{type(exc).__name__}: {exc}",
+                      "pc_received_monotonic_ns": received_ns}
+        with self._motion_status_lock:
+            previous = self._motion_status_latest
+            self._motion_status_latest = sample
+            self._motion_status_ready.set()
+            if ("arm_current_status" in sample
+                    and (previous is None
+                         or previous.get("arm_current_status") != sample["arm_current_status"])):
+                self._motion_status_events.append({
+                    "event": "controller_motion_status",
+                    "arm_current_status": sample["arm_current_status"],
+                    "arm_current_status_name": sample["arm_current_status_name"],
+                    "errCode": sample["errCode"],
+                    "pc_monotonic_ns": received_ns,
+                    "timestamp_source": "host monotonic time at RealMan UDP callback receipt",
+                })
+
+    def _build_realtime_push_config(self, values: dict, custom_values: dict):
+        custom = self._sdk.rm_udp_custom_config_t(
+            joint_speed=int(custom_values["joint_speed"]),
+            lift_state=int(custom_values["lift_state"]),
+            expand_state=int(custom_values["expand_state"]),
+            hand_state=int(custom_values["hand_state"]),
+            arm_current_status=int(custom_values["arm_current_status"]),
+            aloha_state=int(custom_values["aloha_state"]),
+            plus_base=int(custom_values["plus_base"]),
+            plus_state=int(custom_values["plus_state"]),
+        )
+        return self._sdk.rm_realtime_push_config_t(
+            cycle=int(values["cycle"]), enable=bool(values["enable"]),
+            port=int(values["port"]), force_coordinate=int(values["force_coordinate"]),
+            ip=str(values["ip"]), custom_config=custom,
+        )
+
+    def _enable_controller_motion_status_capture(self) -> None:
+        result = self.arm.rm_get_realtime_push()
+        if not isinstance(result, (tuple, list)) or len(result) != 2 or result[0] != 0:
+            raise RuntimeError(f"rm_get_realtime_push failed: {result!r}")
+        original = result[1]
+        if not isinstance(original, dict) or not isinstance(original.get("custom_config"), dict):
+            raise RuntimeError("Malformed RealMan realtime push configuration")
+        if not original.get("enable"):
+            raise RuntimeError("Controller UDP state push is disabled; refusing to enable a global push target")
+        local_ip = self._local_route_ip()
+        if original.get("ip") != local_ip:
+            raise RuntimeError(
+                "Controller UDP state push targets a different IP; refusing to redirect its global stream "
+                f"({original.get('ip')!r} != local route {local_ip!r})"
+            )
+        port = original.get("port")
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise RuntimeError(f"Invalid controller UDP push port: {port!r}")
+        custom_values = original["custom_config"]
+        required_custom_fields = ("joint_speed", "lift_state", "expand_state", "hand_state",
+                                  "arm_current_status", "aloha_state", "plus_base", "plus_state")
+        if any(key not in custom_values for key in required_custom_fields):
+            raise RuntimeError("Incomplete controller UDP custom-push configuration")
+
+        self._motion_status_original_push = dict(original,
+            custom_config=dict(custom_values))
+        self._motion_status_callback = self._sdk.rm_realtime_arm_state_callback_ptr(
+            self._on_realtime_arm_state)
+        self.arm.rm_realtime_arm_state_call_back(self._motion_status_callback)
+
+        changed = int(custom_values["arm_current_status"]) != 1
+        if changed:
+            # -1 preserves all other custom reporting flags. The endpoint,
+            # period, enable state, and force frame stay exactly as read.
+            custom = self._sdk.rm_udp_custom_config_t(
+                joint_speed=-1, lift_state=-1, expand_state=-1, hand_state=-1,
+                arm_current_status=1, aloha_state=-1, plus_base=-1, plus_state=-1,
+            )
+            push = self._sdk.rm_realtime_push_config_t(
+                cycle=int(original["cycle"]), enable=bool(original["enable"]),
+                port=int(original["port"]), force_coordinate=int(original["force_coordinate"]),
+                ip=str(original["ip"]), custom_config=custom,
+            )
+            # If the API reports an error after applying the setting, close()
+            # still attempts to restore the exact original configuration.
+            self._motion_status_push_may_be_modified = True
+            code = self.arm.rm_set_realtime_push(push)
+            if code != 0:
+                raise RuntimeError(f"Temporary arm_current_status push enable failed: {code}")
+
+        self._motion_status_capture_metadata = {
+            "enabled": True,
+            "source": "RealMan UDP arm_current_status",
+            "local_ip": local_ip,
+            "port": port,
+            "cycle_field": original["cycle"],
+            "original_custom_config": dict(custom_values),
+            "temporarily_enabled": changed,
+            "restore_on_close": changed,
+            "controller_sample_timestamp_available": False,
+        }
+        if not self._motion_status_ready.wait(timeout=1.0):
+            raise RuntimeError("No RealMan UDP arm state arrived after enabling status capture")
+        initial = self._controller_motion_status_snapshot()
+        if initial is None or "arm_current_status" not in initial:
+            raise RuntimeError(f"Malformed RealMan UDP arm state: {initial!r}")
+
+    def drain_controller_motion_status_events(self) -> list[dict]:
+        with self._motion_status_lock:
+            events = list(self._motion_status_events)
+            self._motion_status_events.clear()
+        return events
+
+    def _controller_motion_status_snapshot(self) -> dict | None:
+        with self._motion_status_lock:
+            latest = None if self._motion_status_latest is None else dict(self._motion_status_latest)
+        if latest is None:
+            return None
+        now_ns = time.monotonic_ns()
+        latest["age_ms"] = max(0.0, (now_ns - latest["pc_received_monotonic_ns"]) / 1e6)
+        latest["fresh"] = latest["age_ms"] <= 100.0
+        return latest
 
     def _execution_status(self) -> dict:
         status = {key: _read_result(getattr(self.arm, name)(), name) for key, name in (
@@ -319,6 +565,9 @@ class RealManBackend:
         status = self._execution_status_cache
         if not status or time.monotonic_ns() - status["sampled_at_monotonic_ns"] >= 100_000_000:
             status = self._execution_status()
+        status = status.copy()
+        if self.capture_controller_motion_status:
+            status["controller_motion"] = self._controller_motion_status_snapshot()
         if self.motion_enabled and (status["run_mode"] != 1 or status["joint_enable"] != [1] * 6):
             raise RuntimeError("Controller left real mode or one of the six joints became disabled")
         if self.motion_enabled and self.algorithm is not None:
@@ -448,23 +697,22 @@ class RealManBackend:
         if not self._arm_stop_latched or not isinstance(confirmation, dict) or ack is None:
             raise PermissionError('A successful stop and confirmed feedback are required to rearm')
         try:
-            now = time.monotonic_ns()
-
-            def validate_evidence(proof, *, fresh):
+            def validate_evidence(proof):
                 if not isinstance(proof, dict) or proof.get('event') != 'stop_confirmed':
                     raise ValueError('Not a stop confirmation')
                 requested = proof['requested_monotonic_ns']
                 sample = proof['confirmed_sample_timestamp_ns']
                 confirmed = proof['pc_monotonic_ns']
-                if (any(type(x) is not int for x in (requested, sample, confirmed))
-                        or not 0 <= requested <= sample <= confirmed <= now
-                        or sample < ack or fresh and now-sample > 80_000_000
-                        or confirmed-requested >= 1_000_000_000
+                deadline = proof['deadline_monotonic_ns']
+                if (any(type(x) is not int for x in (requested, sample, confirmed, deadline))
+                        or not 0 <= requested <= sample <= confirmed <= deadline
+                        or sample < ack
+                        or not 0 < deadline-requested <= round(self.stop_confirmation_timeout_s*1e9)
                         or type(proof.get('window_sample_count')) is not int
                         or proof['window_sample_count'] < 3):
                     raise ValueError('Invalid stop confirmation times/count')
                 for key, minimum, maximum in (
-                        ('window_duration_ms', 120., 1000.),
+                        ('window_duration_ms', 120., self.stop_confirmation_timeout_s*1000),
                         ('stable_range_limit_deg', 0., .02),
                         ('max_joint_range_deg', 0., .02)):
                     value = proof[key]
@@ -486,15 +734,24 @@ class RealManBackend:
             # A fresh read-only rearm window must remain linked to the first
             # successful stop. It cannot turn a timed-out first stop into success.
             initial = confirmation.get('initial_stop_confirmation', confirmation)
-            original_requested, _ = validate_evidence(initial, fresh=False)
+            original_requested, _ = validate_evidence(initial)
             if not original_requested <= report['stop_started_ns'] <= ack:
                 raise ValueError('Initial confirmation does not belong to this stop')
             if (initial is not confirmation
                     and confirmation.get('original_stop_requested_ns') != original_requested):
                 raise ValueError('Rearm proof lost original stop identity')
-            validate_evidence(confirmation, fresh=True)
+            validate_evidence(confirmation)
+            # Validate every static condition before classifying an expired
+            # proof as recoverable. Check freshness at the actual point of
+            # rearming, after validation, so no old proof clears the write lock.
+            now = time.monotonic_ns()
+            sample = confirmation['confirmed_sample_timestamp_ns']
+            if now < confirmation['pc_monotonic_ns']:
+                raise ValueError('Stop confirmation is in the future')
         except (KeyError, TypeError, ValueError) as exc:
             raise PermissionError('A valid post-stop stability confirmation is required to rearm') from exc
+        if now - sample > 80_000_000:
+            raise RearmEvidenceExpired(sample_timestamp_ns=sample, checked_at_ns=now)
         self._arm_stop_latched = False
 
     def stop_all(self) -> dict | None:
@@ -534,7 +791,44 @@ class RealManBackend:
     def close(self) -> None:
         connected, self.connected = self.connected, False
         self.algorithm = None
+        errors = []
         if connected and self.arm is not None:
-            result = self.arm.rm_delete_robot_arm()
-            if result != 0:
-                raise RuntimeError(f"rm_delete_robot_arm failed: SDK return code {result}")
+            if self._motion_status_push_may_be_modified and self._motion_status_original_push is not None:
+                try:
+                    original = self._motion_status_original_push
+                    config = self._build_realtime_push_config(original, original["custom_config"])
+                    code = self.arm.rm_set_realtime_push(config)
+                    self._motion_status_capture_metadata["restore_return_code"] = code
+                    if code != 0:
+                        errors.append(f"realtime push restore failed: SDK return code {code}")
+                except Exception as exc:
+                    self._motion_status_capture_metadata["restore_error"] = f"{type(exc).__name__}: {exc}"
+                    errors.append(f"realtime push restore failed: {exc}")
+                finally:
+                    self._motion_status_push_may_be_modified = False
+                self.metadata["controller_motion_status_capture"] = dict(
+                    self._motion_status_capture_metadata)
+            try:
+                result = self.arm.rm_delete_robot_arm()
+                if result != 0:
+                    errors.append(f"rm_delete_robot_arm failed: SDK return code {result}")
+            except Exception as exc:
+                errors.append(f"rm_delete_robot_arm failed: {exc}")
+            try:
+                # The RealMan SDK exposes this callback as a process-global
+                # registration and has no unregister API. Keep the CFUNCTYPE
+                # object alive until rm_destroy() has stopped SDK threads.
+                result = self.arm.rm_destroy()
+                self._motion_status_capture_metadata["sdk_destroy_return_code"] = result
+                if result != 0:
+                    errors.append(f"rm_destroy failed: SDK return code {result}")
+            except Exception as exc:
+                self._motion_status_capture_metadata["sdk_destroy_error"] = (
+                    f"{type(exc).__name__}: {exc}")
+                errors.append(f"rm_destroy failed: {exc}")
+            finally:
+                self._motion_status_callback = None
+                self.metadata["controller_motion_status_capture"] = dict(
+                    self._motion_status_capture_metadata)
+        if errors:
+            raise RuntimeError("; ".join(errors))

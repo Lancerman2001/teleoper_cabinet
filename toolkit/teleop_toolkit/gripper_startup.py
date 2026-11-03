@@ -5,6 +5,7 @@ import math
 import time
 
 from .config import validate_config
+from .confirmation import require_start_confirmation
 from .gripper_worker import GripperWorker, _SDKDriver
 from .recording import SessionRecorder
 
@@ -140,8 +141,7 @@ def run_gripper_startup(config, *, enable_motion=False, seconds=None):
     if enable_motion:
         print('夹爪冷启动专项：仅A/B；没有机械臂运动、对齐或停止指令。', flush=True)
         print('首次A可能恢复12V或实际张开夹爪；请先清空夹爪和开合区域。', flush=True)
-        if input('输入 ENABLE 开始仅A/B夹爪验证: ').strip() != 'ENABLE':
-            raise RuntimeError('未启用夹爪动作')
+        require_start_confirmation('输入 OK 开始仅A/B夹爪验证（大小写均可）: ', '未启用夹爪动作')
     from .hardware import InputUnavailable, XrSource
 
     source = XrSource()

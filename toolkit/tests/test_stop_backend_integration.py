@@ -28,6 +28,7 @@ class StopBackendIntegrationTests(unittest.TestCase):
         config['safety'].update(axes_confirmed=False, emergency_stop_confirmed=True,
             intent_policy='bounded', max_linear_speed_m_s=.02,
             max_angular_speed_deg_s=6, max_joint_velocity_deg_s=8, max_joint_step_deg=.16,
+            stop_confirmation_timeout_s=2.0,
             workspace={axis: dict(min=x-.05,max=x+.05) for axis,x in zip('xyz',xyz)})
         clock, trace = runtime_fixtures.Clock(), []
         source = runtime_fixtures.Source(config,clock,trace,release_at=(9,20,21,22,23))
@@ -43,12 +44,16 @@ class StopBackendIntegrationTests(unittest.TestCase):
             return stop()
 
         sdk_arm.rm_movej_canfd, sdk_arm.rm_set_arm_stop = send_joint, quick_stop
+        def construct_backend(*args, **kwargs):
+            backend.stop_confirmation_timeout_s = kwargs['stop_confirmation_timeout_s']
+            return backend
+
         hardware = SimpleNamespace(InputUnavailable=ValueError,
-            RealManBackend=lambda *a, **k: backend,XrSource=lambda:source)
+            RealManBackend=construct_backend,XrSource=lambda:source)
         with tempfile.TemporaryDirectory() as tmp:
             config['recording']['root'] = tmp
             with patch.dict('sys.modules',{'teleop_toolkit.hardware':hardware}), \
-                 patch('builtins.input',return_value='ENABLE'), patch('sys.stdout',new_callable=io.StringIO), \
+                 patch('builtins.input',return_value='OK'), patch('sys.stdout',new_callable=io.StringIO), \
                  patch('teleop_toolkit.runtime.time.monotonic',side_effect=clock.monotonic), \
                  patch('teleop_toolkit.runtime.time.monotonic_ns',side_effect=clock.monotonic_ns), \
                  patch('teleop_toolkit.runtime.time.sleep',side_effect=clock.sleep):
@@ -58,6 +63,8 @@ class StopBackendIntegrationTests(unittest.TestCase):
             events = [json.loads(line) for line in (directory/'events.jsonl').read_text().splitlines()]
         self.assertEqual(result['result'],'duration_limit')
         self.assertTrue(metadata['verify_grip_stop'])  # Cannot opt out with old flag.
+        requested = [e for e in events if e['event']=='stop_requested']
+        self.assertEqual(requested[0]['confirmation_timeout_ms'], 2000)
         authorized = [e for e in events if e['event']=='arm_rearm_authorized']
         self.assertEqual(len(authorized),1)
         first_stop = next(stamp for kind,stamp in sdk_trace if kind=='stop')

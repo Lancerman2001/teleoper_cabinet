@@ -49,8 +49,8 @@ class StopMonitor:
                 raise ValueError(f"{name} must be finite and positive")
         if stable_window_s < .12 or not 0 < stable_range_deg <= .02:
             raise ValueError("stop confirmation requires >=120 ms and <=0.02 degree variation")
-        if not stable_window_s < timeout_s <= 1:
-            raise ValueError("stop timeout must exceed the stability window and be <=1 second")
+        if not stable_window_s < timeout_s <= 2:
+            raise ValueError("stop timeout must exceed the stability window and be <=2 seconds")
         if type(min_samples) is not int or min_samples < 3:
             raise ValueError("stop confirmation requires at least three independent samples")
         self.window_ns = round(stable_window_s * 1e9)
@@ -74,6 +74,7 @@ class StopMonitor:
         return dict(event=name, pc_monotonic_ns=now_ns,
                     requested_monotonic_ns=self.requested_ns,
                     deadline_monotonic_ns=self.deadline_ns,
+                    confirmation_timeout_ms=self.timeout_ns / 1e6,
                     feedback_not_before_ns=self.feedback_not_before_ns,
                     elapsed_ms=(now_ns - self.requested_ns) / 1e6,
                     initial_joint_deg=None if self.initial_joint_deg is None else self.initial_joint_deg.tolist(),

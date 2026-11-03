@@ -143,7 +143,7 @@ class StartupRuntimeTests(unittest.TestCase):
                  patch('teleop_toolkit.gripper_startup.time.monotonic', side_effect=clock.monotonic), \
                  patch('teleop_toolkit.gripper_startup.time.monotonic_ns', side_effect=clock.monotonic_ns), \
                  patch('teleop_toolkit.gripper_startup.time.sleep', side_effect=clock.sleep), \
-                 patch('builtins.input', return_value='ENABLE'), \
+                 patch('builtins.input', return_value='OK'), \
                  patch('sys.stdout', new_callable=io.StringIO):
                 try: run_gripper_startup(c,enable_motion=motion,seconds=.8)
                 except RuntimeError as e:error=str(e)

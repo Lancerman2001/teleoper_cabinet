@@ -40,6 +40,7 @@ class SlowWorker:
 
     def __init__(self, clock, trace, *, fault_at=None, close_error=False):
         self.clock, self.trace = clock, trace
+        self.command_timeout_s = 3.0
         self.fault_at, self.close_error = fault_at, close_error
         self.source = None
         self.events, self.pending = [], []
@@ -193,13 +194,13 @@ class AsyncGripperRuntimeTests(unittest.TestCase):
         worker = SlowWorker(clock, trace, fault_at=worker_fault_at, close_error=close_error)
         worker.source = source
         hardware = SimpleNamespace(InputUnavailable=ValueError,
-            RealManBackend=lambda robot_config, motion_enabled: robot, XrSource=lambda: source)
+            RealManBackend=lambda robot_config, motion_enabled, **kwargs: robot, XrSource=lambda: source)
         error, result = None, None
         with tempfile.TemporaryDirectory() as directory:
             config["recording"]["root"] = directory
             with patch.dict("sys.modules", {"teleop_toolkit.hardware": hardware}), \
                  patch("teleop_toolkit.runtime.GripperWorker", return_value=worker) as factory, \
-                 patch("builtins.input", return_value="ENABLE"), \
+                 patch("builtins.input", return_value="OK"), \
                  patch("sys.stdout", new_callable=io.StringIO), \
                  patch("teleop_toolkit.runtime.time.monotonic", side_effect=clock.monotonic), \
                  patch("teleop_toolkit.runtime.time.monotonic_ns", side_effect=clock.monotonic_ns), \
@@ -234,12 +235,12 @@ class AsyncGripperRuntimeTests(unittest.TestCase):
         self.assertTrue(any(r.get("gripper_queued") == 1 and r["gripper_tx"] == 0 for r in before_ack))
         self.assertEqual(trial.metadata["gripper_hold_tx"], 1)
 
-    def test_queue_deadline_keeps_original_two_hundred_ms_input_limit(self):
+    def test_queue_deadline_allows_a_busy_gripper_call_to_finish(self):
         trial = self.exercise(duration=.4)
         self.assertIsNone(trial.error)
         request = trial.worker.requests[0]
         queued = next(e for e in trial.events if e["event"] == "gripper_queued")
-        self.assertEqual(request["deadline_ns"] - queued["pc_monotonic_ns"], 200_000_000)
+        self.assertEqual(request["deadline_ns"] - queued["pc_monotonic_ns"], 3_000_000_000)
 
     def test_dry_run_and_disabled_gripper_never_construct_worker(self):
         for motion, gripper in ((False, True), (True, False)):

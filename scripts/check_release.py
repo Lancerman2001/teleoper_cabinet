@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Audit publishable working-tree files without reading Git credentials/history.
+
+This is a conservative local preflight, not a guarantee that every possible
+secret is detectable. Review the staged diff before publishing.
+"""
+from fnmatch import fnmatchcase
+from pathlib import Path, PurePosixPath
+import re
+import subprocess
+import sys
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIGS = {
+    'config.yaml', 'config.normal-restore.yaml', 'config.full-function.template.yaml',
+    'config.gripper-startup-ab.yaml', 'config.recording-d435.yaml',
+}
+FILES = {
+    '.env.example', '.gitattributes', '.gitignore', 'README.md', 'THIRD_PARTY_NOTICES.md',
+    'requirements.txt', 'teleop.sh', 'full_test.sh', 'gripper_ab.sh', 'record_d435.sh',
+    'run_in_env.sh', 'docs/ENVIRONMENT.md', 'docs/VALIDATION.md',
+    'notices/XRoboToolkit-Sample-LICENSE.txt', 'scripts/check_release.py',
+    'toolkit/tests/fixtures/controller_dh.json',
+    'toolkit/tests/fixtures/synthetic_stop_feedback.json',
+}
+RULES = {
+    'private-key material': r'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----',
+    'GitHub token': r'\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b',
+    'AWS access key': r'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b',
+    'Slack token': r'\bxox[baprs]-[A-Za-z0-9-]{16,}\b',
+    'machine home directory': r'/(?:home|Users)/[^/\s\"\']+/',
+    'private IPv4 address': r'\b(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b',
+    'recorded session identifier': r'\bsession-\d{8}T\d{6}-[0-9a-f]+\b',
+}
+
+
+def allowed(name):
+    if name in FILES:
+        return True
+    parts = PurePosixPath(name).parts
+    return (len(parts) == 3 and parts[:2] in (
+                ('toolkit', 'teleop_toolkit'), ('toolkit', 'tests')) and name.endswith('.py')
+            or len(parts) == 2 and parts[0] == 'toolkit' and (
+                parts[1] in CONFIGS or fnmatchcase(parts[1], 'requirements-*.txt')))
+
+
+def main():
+    names = subprocess.check_output(
+        ['git', '-C', str(ROOT), 'ls-files', '--cached', '--others', '--exclude-standard', '-z']
+    ).decode().split('\0')
+    errors, count, total = [], 0, 0
+    for name in sorted(set(filter(None, names))):
+        path = ROOT / name
+        if path.is_symlink():
+            errors.append(f'{name}: symbolic links are not publication payloads')
+            continue
+        if not path.exists():  # A tracked file scheduled for deletion.
+            continue
+        if not allowed(name):
+            errors.append(f'{name}: not in the publication allowlist')
+            continue
+        content = path.read_bytes()
+        count += 1
+        total += len(content)
+        if len(content) > 2_000_000 or b'\0' in content:
+            errors.append(f'{name}: unexpected binary or large payload')
+            continue
+        try:
+            text = content.decode('utf-8')
+        except UnicodeDecodeError:
+            errors.append(f'{name}: not UTF-8 text')
+            continue
+        for label, pattern in RULES.items():
+            if re.search(pattern, text):
+                errors.append(f'{name}: possible {label}; inspect locally')
+        if name == 'README.md' and re.search('[\u3400-\u9fff]', text):
+            errors.append('README.md: the default README must be English')
+    for filename in sorted(CONFIGS):
+        config = yaml.safe_load((ROOT / 'toolkit' / filename).read_text())
+        if config['robot']['ip'] != '192.0.2.1':
+            errors.append(f'{filename}: controller address must be a placeholder')
+        if any(config['safety'].get(key) is not False
+               for key in ('axes_confirmed', 'emergency_stop_confirmed')):
+            errors.append(f'{filename}: site confirmations must remain disabled')
+        fine = config['control'].get('fine', {})
+        if fine.get('enabled') and fine.get('axes_confirmed') is not False:
+            errors.append(f'{filename}: fine-axis confirmation must remain disabled')
+        serial = config['recording'].get('episodes', {}).get('camera', {}).get('serial')
+        if serial is not None:
+            errors.append(f'{filename}: camera serial must remain unset')
+        if Path(config['recording']['root']).is_absolute():
+            errors.append(f'{filename}: recording output must be portable')
+        restore = config['control'].get('one_shot_restore_config')
+        if restore and (Path(restore).is_absolute() or not restore.endswith('.local.yaml')):
+            errors.append(f'{filename}: recovery path must name a local relative profile')
+    if errors:
+        print('\n'.join(errors), file=sys.stderr)
+        return 1
+    print(f'Publication preflight passed: {count} text files, {total} bytes.')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

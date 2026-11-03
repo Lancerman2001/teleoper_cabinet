@@ -1,8 +1,4 @@
-"""Real recorded feedback must retain its stop verdict after software changes.
-
-This checks the monitor only. It cannot establish the plant's response to a
-different stopping command policy, which requires a new physical test.
-"""
+"""Synthetic replay checks monitor verdicts without publishing device records."""
 import json
 from pathlib import Path
 import unittest
@@ -10,10 +6,10 @@ import unittest
 from teleop_toolkit.stop_monitor import StopMonitor
 
 
-FIXTURE = json.loads((Path(__file__).parent / 'fixtures/stop_feedback_20261031.json').read_text())
+FIXTURE = json.loads((Path(__file__).parent / 'fixtures/synthetic_stop_feedback.json').read_text())
 
 
-class HistoricalStopReplayTests(unittest.TestCase):
+class SyntheticStopReplayTests(unittest.TestCase):
     def replay(self, case):
         monitor = StopMonitor()
         monitor.request(0, case['initial_joint_deg'])
@@ -23,14 +19,13 @@ class HistoricalStopReplayTests(unittest.TestCase):
                                           sample_timestamp_ns=observation['sample_ns']))
         if monitor.pending:
             last = case['observations'][-1]
-            # The original runtime did not write the final failed tick. Reuse
-            # the last recorded sample at the original deadline, never invent
-            # a new independent stable reading.
+            # A deadline must fail even when the caller repeats its last
+            # sample; repeated data cannot invent an independent stable read.
             events.extend(monitor.observe(last['joint_deg'], monitor.deadline_ns,
                                           sample_timestamp_ns=last['sample_ns']))
         return monitor, events
 
-    def test_recorded_low_speed_stop_still_passes_the_original_criteria(self):
+    def test_transient_motion_then_fresh_stability_passes(self):
         monitor, events = self.replay(FIXTURE['cases'][0])
         self.assertEqual(events[-1]['event'], 'stop_confirmed')
         self.assertLess(events[-1]['elapsed_ms'], 1000)
@@ -38,12 +33,21 @@ class HistoricalStopReplayTests(unittest.TestCase):
         self.assertLessEqual(events[-1]['max_joint_range_deg'], .02)
         self.assertIsNone(monitor.failure)
 
-    def test_recorded_high_speed_overshoot_is_not_reclassified_as_success(self):
+    def test_continued_synthetic_motion_cannot_be_reclassified_as_stable(self):
         monitor, events = self.replay(FIXTURE['cases'][1])
         self.assertFalse(any(e['event'] == 'stop_confirmed' for e in events))
         self.assertEqual(events[-1]['event'], 'stop_unconfirmed')
         self.assertEqual(events[-1]['reason'], 'timeout')
         self.assertGreater(events[-1]['max_joint_drift_deg'], 1.2)
+        self.assertTrue(monitor.failure)
+
+    def test_unchanged_stale_data_cannot_confirm_a_stop(self):
+        monitor, events = self.replay(FIXTURE['cases'][2])
+        self.assertFalse(any(e['event'] == 'stop_confirmed' for e in events))
+        self.assertEqual(events[-1]['event'], 'stop_unconfirmed')
+        self.assertEqual(events[-1]['reason'], 'timeout')
+        self.assertGreater(events[-1]['ignored_observations'], 0)
+        self.assertEqual(events[-1]['last_ignored_reason'], 'stale_feedback')
         self.assertTrue(monitor.failure)
 
 

@@ -1,0 +1,121 @@
+# Portable example. Copy to an ignored *.local.yaml and review for your site.
+# The controller address is a documentation placeholder; live confirmations are disabled.
+# Live use requires a reviewed local normal-restore profile and fresh operator confirmation.
+robot:
+  ip: 192.0.2.1
+  port: 8080
+  model: RML63III-6FB
+  stop_mode: quick
+  stop_hold_current_joint: false
+  capture_controller_motion_status: false
+control:
+  backend: joint
+  trial_mode: true
+  motion_budget_s: null
+  rate_hz: 50
+  scale_factor: 1.0
+  grip_threshold: 0.9
+  rotation_deadband_deg: 1.0
+  rotation_alpha: 0.25
+  gripper_enabled: true
+  gripper_open: 1000
+  gripper_close: 1
+  gripper_rate_hz: 10
+  arm_enabled: true
+  one_shot_free_workspace: true
+  one_shot_speedup_trial: false
+  verify_grip_stop: true
+  verify_stop_before_speedup: false
+  one_shot_restore_config: config.normal-restore.local.yaml
+  fine:
+    enabled: true
+    axes_confirmed: false
+    deadzone: 0.15
+    response_exponent: 2.0
+    linear_speed_m_s: 0.03
+    j6_speed_deg_s: 9.0
+    max_linear_speed_m_s: 0.03
+    max_angular_speed_deg_s: 9.0
+    max_joint_velocity_deg_s: 12.0
+    max_joint_step_deg: 0.24
+    max_position_lead_m: 0.002
+    max_orientation_lead_deg: 2.0
+    axis_signs:
+      right_x: 1
+      right_y: 1
+      left_x: -1
+      left_y: 1
+  full_function_trial: true
+  unlimited_motion_budget: true
+alignment:
+  trigger_on: 0.8
+  trigger_off: 0.2
+  xr_axis_convention:
+  - - 1
+    - 0
+    - 0
+  - - 0
+    - 1
+    - 0
+  - - 0
+    - 0
+    - 1
+  tool_axes_in_controller:
+  - - 0
+    - 1
+    - 0
+  - - 1
+    - 0
+    - 0
+  - - 0
+    - 0
+    - -1
+safety:
+  axes_confirmed: false
+  emergency_stop_confirmed: false
+  xr_timeout_ms: 200
+  startup_timeout_s: 15
+  xr_jump_position_m: 0.15
+  xr_jump_angle_deg: 60
+  max_linear_speed_m_s: 0.03
+  max_angular_speed_deg_s: 9.0
+  max_joint_velocity_deg_s: 12.0
+  max_joint_step_deg: 0.24
+  max_joint_tracking_error_deg: 5
+  max_position_lead_m: 0.05
+  max_orientation_lead_deg: 20
+  ik_backtrack_steps: 5
+  workspace:
+    x:
+      min: null
+      max: null
+    y:
+      min: null
+      max: null
+    z:
+      min: null
+      max: null
+  intent_policy: bounded
+  pose_progress_policy: coupled
+  command_workspace_margin_m: 0
+  stop_confirmation_timeout_s: 2.0
+  joint_limit_margin_deg: 10
+recording:
+  root: ../datasets
+  camera:
+    enabled: false
+    source: 0
+    width: 640
+    height: 480
+    fps: 15
+  episodes:
+    enabled: true
+    input_platform: pico4u
+    mode: rgb
+    press_threshold: 0.55
+    release_threshold: 0.2
+    camera:
+      width: 640
+      height: 480
+      fps: 30
+      serial: null

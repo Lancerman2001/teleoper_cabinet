@@ -1,60 +1,47 @@
-# 环境安装与复现
+# Environment and deployment
 
-目标环境为 **Ubuntu 22.04、Linux x86_64、CPython 3.10**。以下命令用于新建独立环境，不会启动相机、XR 或机械臂。先在克隆后的仓库根目录执行安装，再完成离线检查；设备连接另按现场配置进行。
+This document describes a reproducible software installation for **Ubuntu 22.04, Linux x86_64, CPython 3.10**. It does not initialize hardware, install a boot-time motion service, or supply site configuration. Run installation commands from the repository root in a terminal without an active ROS or Conda environment.
 
-## 已记录的依赖版本
+## Dependency layers
 
-| 组件 | 现场版本 | 用途 |
-| --- | --- | --- |
-| Python | 3.10.22 | 解释器；XR 扩展为 CPython 3.10 / Linux x86_64 构建 |
-| NumPy | 2.2.6 | 数值与图像数组 |
-| PyYAML | 6.0.3 | 配置读取 |
-| Pillow | 12.3.0 | 离线模拟图像 |
-| opencv-python-headless | 4.12.0.88 | JPEG 彩色图、无损 uint16 深度 PNG 保存 |
-| robotic-arm | 1.1.6 | RealMan SDK、厂家离线算法及设备接口 |
-| xrobotoolkit_sdk | 源码版 1.0.2 | PICO / XRoboToolkit 输入适配 |
-| pyrealsense2 | 2.59.1.11053 | D435 / D435i Python 采集接口 |
-| pip / setuptools / wheel | 26.2.1 / 84.2.1 / 0.48.0 | 本机独立迁移环境实测的Python安装／构建工具 |
-| pybind11 / packaging | 3.1.0 / 26.3 | XR绑定构建与wheel依赖 |
+| Component | Pinned value / source |
+|---|---|
+| Python | CPython 3.10; native bindings must match its ABI |
+| NumPy / PyYAML / Pillow | 2.2.6 / 6.0.3 / 12.3.0 |
+| OpenCV headless | 4.12.0.88 |
+| RealMan Python SDK | `robotic-arm==1.1.6` |
+| XR Python binding | Pinned source commit below, package version 1.0.2 |
+| XR native client | Pinned source commit below; build before the binding |
+| RealSense Python binding | `pyrealsense2==2.59.1.11053`, platform-specific hashed wheel |
+| Python build tools | See `toolkit/requirements-build.txt` |
+| System runtime/build tools | Git, a C++17 compiler, CMake >=3.14, Python headers/venv, libusb, libudev |
 
-这些版本来自现场环境和已保存的依赖检查结果；本仓库没有包含完整系统镜像、所有构建工具及间接依赖的锁定文件。它也不依赖旧项目的 Placo、URDF 或模型网格。
+The Python dependencies are split into core, image encoding, build, and RealSense requirement files. OpenCV's pinned Python 3.10 build requires NumPy 2.x below 2.3; the pinned NumPy value is compatible. The RealMan SDK includes the vendor algorithm library. The current control path does not require Placo, URDF assets, or robot meshes.
 
-## 本机独立环境安装验证（2026-10-31）
+Pins do not lock the operating system, firmware, compiler toolchain, or every upstream service. A successful installation on one host does not prove compatibility with another Python ABI or controller firmware.
 
-使用系统Python3.10.12新建独立venv，未继承现场Conda／ROS。固定Python依赖、RealSense官方哈希wheel、两份干净固定提交的XR客户端／绑定构建均成功；显式CMake构建、7包导入、`pip check`及416项完整离线回归通过。CMake为3.22.1，G++为11.4.0。安装版本、源码及requirements哈希见[installation_snapshot.json](installation_snapshot.json)。
-
-本机未安装`python3.10-venv`，普通venv创建因缺少ensurepip失败。本次没有修改系统，改用`--without-pip`及官方SHA256核验的pip wheel引导新环境；下文apt前置清单包含此缺项，但未实际执行apt安装验证。XR源码从现有Git对象按固定提交干净导出，未重新验证网络clone下载。主机原有系统库和RealSense udev配置仍存在，因此本次不证明全新系统USB权限或相机可用，也未安装／启动PC Service、PICO应用、XR输入或机械臂。
-
-## 创建虚拟环境
-
-新电脑若缺少 Python 开发与 C++ 构建工具，可先安装：
+## Create an isolated environment
 
 ```bash
 sudo apt update
 sudo apt install -y git build-essential cmake python3.10 python3.10-venv python3.10-dev libusb-1.0-0 libudev1
-```
 
-在未激活Conda、未加载ROS的新终端中，从本仓库根目录创建 `.venv`：
-
-```bash
 /usr/bin/python3.10 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r toolkit/requirements-build.txt
 python -m pip install -r requirements.txt
 ```
 
-顶层 [requirements.txt](../requirements.txt) 安装 core 和 OpenCV 依赖。XR SDK 需要下一节的单独构建；RealSense 的特定 wheel 校验也单独执行，避免一个带哈希的条目让其他依赖进入不完整的 `--require-hashes` 安装。
+Use the environment's own `python -m pip`. Do not copy an existing machine's environment directory into the repository or commit it. Existing environments can be selected through the launcher variables described below; installation does not require deleting them.
 
-已有可用环境可以通过后述环境变量指定，无需覆盖或删除已有环境。OpenCV 4.12.0.88 在 Python 3.10 上要求 NumPy `>=2,<2.3`，这里的 NumPy 2.2.6 满足该范围。
+## Build the XR client and Python binding
 
-## 构建现场使用的 XR SDK 1.0.2
+Build both upstream components from the fixed commits:
 
-官方 [PyPI 项目](https://pypi.org/project/xrobotoolkit-sdk/) 没有发布 `1.0.2`，因此不能使用 `pip install xrobotoolkit-sdk==1.0.2` 复现现场环境。现场使用下列两个干净源码提交：
+- [Python binding: c64ccf6acd577a333e03b66fafe8efeeceb511b1](https://github.com/XR-Robotics/XRoboToolkit-PC-Service-Pybind/tree/c64ccf6acd577a333e03b66fafe8efeeceb511b1)
+- [Native client: 85bac4dbc1fd5cef42c74a160d9c30aa3491f122](https://github.com/XR-Robotics/XRoboToolkit-PC-Service/tree/85bac4dbc1fd5cef42c74a160d9c30aa3491f122)
 
-- Python 绑定：[`c64ccf6acd577a333e03b66fafe8efeeceb511b1`](https://github.com/XR-Robotics/XRoboToolkit-PC-Service-Pybind/tree/c64ccf6acd577a333e03b66fafe8efeeceb511b1)
-- 原生客户端 SDK：[`85bac4dbc1fd5cef42c74a160d9c30aa3491f122`](https://github.com/XR-Robotics/XRoboToolkit-PC-Service/tree/85bac4dbc1fd5cef42c74a160d9c30aa3491f122)
-
-上一步已安装固定构建工具。保持 `.venv` 已激活，并从本仓库根目录开始。下面只构建客户端原生库和 Python 绑定；不构建 Qt PC Service，也不调用上游自动创建、删除环境的安装脚本。
+The runtime uses the source-built binding; installing an arbitrarily newer PyPI package is not an equivalent deployment. With `.venv` active, start in this repository's root:
 
 ```bash
 teleop_repo_root="$PWD"
@@ -64,6 +51,7 @@ git -C third_party_src/XRoboToolkit-PC-Service-Pybind checkout c64ccf6acd577a333
 mkdir -p third_party_src/XRoboToolkit-PC-Service-Pybind/tmp
 git clone https://github.com/XR-Robotics/XRoboToolkit-PC-Service.git third_party_src/XRoboToolkit-PC-Service-Pybind/tmp/XRoboToolkit-PC-Service
 git -C third_party_src/XRoboToolkit-PC-Service-Pybind/tmp/XRoboToolkit-PC-Service checkout 85bac4dbc1fd5cef42c74a160d9c30aa3491f122
+
 cd third_party_src/XRoboToolkit-PC-Service-Pybind
 teleop_xr_native="$PWD/tmp/XRoboToolkit-PC-Service/RoboticsService/PXREARobotSDK"
 cmake -S "$teleop_xr_native" -B "$teleop_xr_native/build" -DCMAKE_BUILD_TYPE=Release
@@ -78,81 +66,69 @@ python -m pip install . --no-build-isolation
 cd "$teleop_repo_root"
 ```
 
-逐步检查命令是否成功。若原生库没有生成，先处理构建错误，不能跳过 `test -f` 和复制步骤。这里显式调用CMake，避免上游 `build.sh` 中未引用路径的问题；不运行PC Service的Qt构建。[requirements-build.txt](../toolkit/requirements-build.txt)固定本机独立迁移环境实测的Python构建工具；系统工具与库仍未完整锁定，固定源码提交不等于按字节相同的构建结果。
+Stop at a failed build command and diagnose it before installing the binding. These commands build the native client library, not the Qt PC Service. They avoid the upstream environment-creation scripts and leave environment ownership with the deployer.
 
-保留 `third_party_src/XRoboToolkit-PC-Service-Pybind/lib/`。旧版扩展依赖其中的 `libPXREARobotSDK.so`；现场扩展还带有旧电脑的绝对 RUNPATH，因此应在目标电脑重建，而不直接复制现场 `.so` 或 wheel。本仓库的启动器默认将上述本仓库目录加入动态库搜索路径。
+Retain `third_party_src/XRoboToolkit-PC-Service-Pybind/lib/`. The native library must remain available at runtime. Rebuild on the target machine rather than copying an extension or wheel with another machine's absolute RUNPATH. The source directory and all generated binaries are ignored by Git.
 
-官方 PyPI 另有 `xrobotoolkit-sdk==1.1.0`。该版本与现场 1.0.2 的 PC Service / 头显组合没有完成等价真机验证，不能在复现说明中直接替换后沿用原验收结论。[官方 Python 绑定安装说明](https://github.com/XR-Robotics/XRoboToolkit-PC-Service-Pybind#installation)
+## Install RealSense support
 
-## 安装 RealSense Python 绑定
-
-在上述目标平台、已激活的环境中单独安装：
+For the specified platform and Python ABI:
 
 ```bash
 python -m pip install --require-hashes --no-deps -r toolkit/requirements-realsense.txt
 ```
 
-[requirements-realsense.txt](../toolkit/requirements-realsense.txt) 固定 `pyrealsense2==2.59.1.11053`，SHA256 为：
+The requirement verifies the official `pyrealsense2-2.59.1.11053-cp310-cp310-manylinux1_x86_64.whl` against:
 
 ```text
 0e65f451c67a76c47bb340dd8536067cec7f454d7170f1b9bf97105795291f38
 ```
 
-该哈希只对应官方 `pyrealsense2-2.59.1.11053-cp310-cp310-manylinux1_x86_64.whl`。这版 wheel 的 METADATA 没有 `Requires-Dist`，所以此处对这个单独依赖使用 `--no-deps`。其他 Python、CPU 或操作系统应从[官方发布文件](https://pypi.org/project/pyrealsense2/2.59.1.11053/#files)选择对应 wheel，核对它自己的官方 SHA256，再调整安装文件；不能复用这里的哈希或改为安装未经核实的二进制。
+Do not merge this single hashed requirement into an otherwise unhashed installation and assume the whole dependency tree has become hash-locked. For another ABI or architecture, select the corresponding [official release file](https://pypi.org/project/pyrealsense2/2.59.1.11053/#files), verify its own SHA256, and adapt the requirement file.
 
-wheel 包含自身的原生 RealSense 代码，不链接系统 `librealsense2.so`，但仍依赖系统 `libusb-1.0.so.0`、`libudev.so.1`；前面的apt清单包含其运行包。现场已有系统 librealsense2 2.59.1，安装 Python 绑定没有更改系统 SDK、ROS、驱动或固件。新电脑还需要可访问 USB 设备的权限；系统安装及 udev 设置按[官方 Linux 安装说明](https://github.com/realsenseai/librealsense/blob/master/doc/distribution_linux.md)处理。Python 导入成功不能代替 USB3 枚举、真实 RGB/深度流或时间标定验证。
+The wheel includes native RealSense code and still needs libusb/libudev and device access permissions. Install appropriate udev rules using the [official Linux instructions](https://github.com/realsenseai/librealsense/blob/master/doc/distribution_linux.md). A successful import does not prove that a USB 3 link, requested stream profile, or device permission is available. Do not run the robot-control program as root to bypass a camera permission issue.
 
-## 启动器的环境约定
+## Install and connect external XR applications
 
-从本仓库调用 `./teleop.sh` 等入口时：
+Install compatible versions from upstream:
 
-| 变量 | 默认值与作用 |
-| --- | --- |
-| `TELEOP_ENV_PREFIX` | 本仓库 `.venv`；用于解释器和环境库目录 |
-| `TELEOP_PYTHON` | 未指定时使用 `$TELEOP_ENV_PREFIX/bin/python`；可显式指定解释器 |
-| `TELEOP_XR_LIB` | 本仓库 `third_party_src/XRoboToolkit-PC-Service-Pybind/lib`；可指定已有原生客户端库目录 |
-| `TELEOP_EXTRA_PYTHONPATH` | 默认空；仅在确有需要时显式添加额外包路径 |
+- [XRoboToolkit PC Service releases](https://github.com/XR-Robotics/XRoboToolkit-PC-Service/releases)
+- [XRoboToolkit Unity client](https://github.com/XR-Robotics/XRoboToolkit-Unity-Client)
 
-若只指定 `TELEOP_PYTHON` 而未指定 `TELEOP_ENV_PREFIX`，启动器会由解释器的 `bin` 父目录推导 prefix；若两者都指定，则保留显式 prefix。默认不继承外部 ROS、Conda 的 Python 搜索路径，也不默认使用现场的 `toolkit/.deps`。
+Confirm PICO4U support and the PC Service/client version pairing. Start the service, connect the headset, and enable its input sending. Keep the robot controller and XR transport reachable only from the intended deployment network. This repository does not configure service authentication, firewall rules, router forwarding, or a remote-access gateway.
 
-例如使用已有环境与单独构建的 XR 原生库：
+The SDK's localhost service endpoint is separate from `robot.ip`; a service connection message does not prove valid tracking or robot communication. Zero/default poses, stalled timestamps, and disabled sending must be investigated before motion. Avoid simultaneous XR feedback clients.
+
+## Launcher environment
+
+The launchers default to this repository's `.venv`. They remove inherited ROS/Conda Python search paths for their child process, without changing the login shell.
+
+| Variable | Behavior |
+|---|---|
+| `TELEOP_ENV_PREFIX` | Python environment prefix; default: repository `.venv` |
+| `TELEOP_PYTHON` | Explicit interpreter; otherwise `$TELEOP_ENV_PREFIX/bin/python` |
+| `TELEOP_XR_LIB` | Native client library directory; default: repository `third_party_src/XRoboToolkit-PC-Service-Pybind/lib` |
+| `TELEOP_EXTRA_PYTHONPATH` | Optional explicit extra module paths, separated by colons |
+
+When only `TELEOP_PYTHON` is set, its `bin` parent determines the prefix. Setting both variables retains the explicit prefix. Use absolute paths for overrides. `.env.example` documents the variables; launchers do not automatically source `.env`.
 
 ```bash
-TELEOP_ENV_PREFIX=/absolute/path/to/venv TELEOP_XR_LIB=/absolute/path/to/xr/lib ./teleop.sh --help
+TELEOP_ENV_PREFIX=/path/to/environment TELEOP_XR_LIB=/path/to/native/lib ./teleop.sh --help
 ```
 
-`run_in_env.sh` 的工作目录为本仓库；`teleop.sh` 保留调用者工作目录，因此相对 `--config`、`--output` 按调用位置解释。未传 `--config` 时，工具包使用本仓库的 `toolkit/config.yaml`。
+`run_in_env.sh` runs from the repository root. `teleop.sh` preserves the caller's directory when interpreting relative CLI paths. Paths stored in YAML are resolved relative to that configuration file where specified; generated full-function profiles retain absolute recording/recovery paths.
 
-## PC Service 与 PICO 端应用
-
-Python SDK 只读取 PC Service，不能替代服务和头显程序。按官方说明分别安装：
-
-- [XRoboToolkit PC Service 发布](https://github.com/XR-Robotics/XRoboToolkit-PC-Service/releases)：选择适合 Ubuntu 22.04 / x86_64 的版本；现场使用过 PC Service 1.0.0。
-- [XRoboToolkit Unity Client](https://github.com/XR-Robotics/XRoboToolkit-Unity-Client)：按对应说明安装 PICO 端程序。
-- [XRoboToolkit 官方项目](https://github.com/XR-Robotics)：核对匹配版本及连接设置。
-
-现场运行时启动 PC Service，在头显端连接电脑的服务地址，并开启客户端数据发送（Send）。头显与电脑需要互通，电脑与机械臂控制器也需要可用路由。SDK 日志中的 `127.0.0.1:60061` 是本机服务地址，不是机械臂 IP。输入为零或时间戳停更时，应检查发送开关、服务连接和追踪状态；不能据此断定 Python 依赖安装失败。
-
-本仓库不分发 PC Service 的 Qt 运行库、SDK 二进制或头显安装包。
-
-## 离线检查与现场配置
-
-依赖和 XR 绑定准备完成后，可在没有设备连接的情况下执行：
+## Verify the installation without devices
 
 ```bash
 python -m pip check
 ./teleop.sh --help
 ./teleop.sh verify --report /tmp/teleop-verification.json
 ./teleop.sh demo --dry-run --output /tmp/teleop-demo
+./run_in_env.sh python -c 'import pyrealsense2'
 ```
 
-`verify` 导入依赖、运行假设备及算法测试；`demo --dry-run` 使用合成输入、图像和机械臂反馈。这些命令不连接设备，模拟执行器计数不能当作真机动作或验收。通用 `verify` 的导入列表不包含 `pyrealsense2`，可以另做不创建 context/pipeline 的导入检查：
-
-```bash
-./run_in_env.sh python -c 'import pyrealsense2; import importlib.metadata; print(importlib.metadata.version("pyrealsense2"))'
-```
-
-`verify`对部分原生包仅报告 `installed`，不强制所有精确版本；`pip check`也不检查原生库搜索路径。用发行元数据核对各版本：
+Check installed distribution metadata when diagnosing a version mismatch:
 
 ```bash
 ./run_in_env.sh python - <<'PY'
@@ -163,13 +139,17 @@ for name in ("numpy", "PyYAML", "Pillow", "opencv-python-headless",
 PY
 ```
 
-准备硬件配置时，在仓库根目录复制模板：
+`verify` checks imports and runs regression tests; it does not enforce every distribution pin or inspect all native loader paths. `pip check` validates Python dependency metadata, not controller firmware or USB access. See [VALIDATION.md](VALIDATION.md) before proceeding to site checks and [README.md](../README.md#local-configuration) for local templates.
 
-```bash
-cp toolkit/config.yaml toolkit/config.local.yaml
-cp toolkit/config.recording-d435.yaml toolkit/config.recording-d435.local.yaml
-```
+## Deployment troubleshooting
 
-本机文件使用被忽略的 `*.local.yaml` 命名，修改其中的 `robot.ip`、数据目录及现场参数。模板 IP `192.0.2.1` 是文档占位值；`axes_confirmed`、`emergency_stop_confirmed` 保持 `false`，工作空间未确认的范围保持 `null`。这些确认字段必须依据现场检查重新填写，不能为绕过校验直接改成 `true`。录制入口读取实际机械臂反馈，仍需要有效控制器 IP；离线模拟不需要。
+| Symptom | First checks |
+|---|---|
+| Interpreter or module missing | `.venv`, selected `TELEOP_PYTHON`, dependencies installed into that interpreter |
+| Native XR library missing | Native build completed, `lib/` retained, `TELEOP_XR_LIB` and ABI match |
+| Connected SDK but no fresh input | Headset sending, PC Service/client compatibility, tracking, another XR client |
+| Camera import works but capture fails | USB 3 connection, udev access, requested profiles, another process holding the device |
+| Live validation fails | Local address, relevant confirmation fields, workspace policy, restore-profile path |
+| Arm holds or session exits | Recorded stop/tracking/SDK error; restore valid feedback before another session |
 
-依赖安装、离线测试及相机采集通过，各自只覆盖相应范围。物理停止超调、真实左键映射和图像与机械臂的物理时间对应，应按主记录中的待验证状态单独核实。
+Do not treat a failed cleanup/stop request as a successful physical stop. Offline tests cannot establish recovery of a lost device connection.

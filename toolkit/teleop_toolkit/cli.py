@@ -132,6 +132,37 @@ def left_inputs(seconds=None):
         source.close()
 
 
+def motion_inputs(config, seconds=None):
+    from .hardware import XrSource
+    from .fine_control import select_stick_axes
+
+    source = XrSource()
+    options = config['control'].get('fine', {})
+    stamp, changed_ns = None, None
+    try:
+        source.connect()
+        print('双拨杆只读回读：不连接机械臂或相机。逐一回中、向左/右/上/下拨动，并按左实体Y。', flush=True)
+        started = time.monotonic()
+        while seconds is None or time.monotonic()-started < seconds:
+            sample = source.read_motion_controls()
+            now = time.monotonic_ns()
+            if sample.get('valid'):
+                if sample['timestamp_ns'] != stamp:
+                    stamp, changed_ns = sample['timestamp_ns'], now
+                sample['progressing'] = changed_ns is not None and now-changed_ns <= config['safety']['xr_timeout_ms']*1e6
+                selected = select_stick_axes(sample['right_axis'], sample['left_axis'],
+                    deadzone=options.get('deadzone', .15),
+                    response_exponent=options.get('response_exponent', 2.),
+                    axis_signs=options.get('axis_signs'))
+                sample['selected_axes'] = [vars(x) for x in selected]
+            print(json.dumps(sample, ensure_ascii=False), flush=True)
+            time.sleep(.1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        source.close()
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description="PICO / RealMan 增量遥操作工具包：Trigger 对齐，Grip 接合，A/B 夹爪")
     parser.add_argument("--version", action="version", version=__version__)
@@ -149,6 +180,7 @@ def build_parser():
         "cameras": "列出本机视频设备路径，不打开相机",
         "record-episodes": "左手控制D435分段录制，机械臂/夹爪只读，不执行动作",
         "left-inputs": "PICO4U左手按键回读，不连接机械臂或相机",
+        "motion-inputs": "PICO4U双拨杆及左Y只读回读，不连接机械臂或相机",
     }
     sub = {}
     for name, description in descriptions.items():
@@ -168,7 +200,7 @@ def build_parser():
         sub[name].add_argument("--record-episodes", action="store_true", help="启用单D435及左手分段录制")
     sub["gripper-startup-test"].add_argument(
         "--enable-motion", action="store_true", help="明确允许 A/B 夹爪动作；机械臂保持禁用")
-    for name in ("run", "dry-run", "xr", "gripper-startup-test", "record-episodes", "left-inputs"):
+    for name in ("run", "dry-run", "xr", "gripper-startup-test", "record-episodes", "left-inputs", "motion-inputs"):
         sub[name].add_argument("--seconds", type=float, help="可选会话时限；默认持续到 Ctrl+C")
     return parser
 
@@ -204,6 +236,8 @@ def main(argv=None):
             xr_inputs(args.seconds)
         elif args.command == "left-inputs":
             left_inputs(args.seconds)
+        elif args.command == "motion-inputs":
+            motion_inputs(config, args.seconds)
         elif args.command in ("run", "dry-run"):
             if config["control"].get("gripper_cold_start_test", False):
                 raise ValueError("夹爪冷启动配置只允许 gripper-startup-test，不能用于 run/dry-run")

@@ -40,6 +40,17 @@ class TrialProfileTests(unittest.TestCase):
         validate_config(config, motion=True)
         self.assertFalse(config["safety"]["axes_confirmed"])
 
+    def test_stop_confirmation_timeout_can_be_two_seconds_but_not_more(self):
+        config = self.free_workspace_profile()
+        config["safety"]["stop_confirmation_timeout_s"] = 2.0
+        validate_config(config, motion=True)
+        for invalid in (.12, 2.000001, True):
+            with self.subTest(timeout=invalid):
+                candidate = deepcopy(config)
+                candidate["safety"]["stop_confirmation_timeout_s"] = invalid
+                with self.assertRaisesRegex(ValueError, "stop_confirmation_timeout_s"):
+                    validate_config(candidate, motion=True)
+
     def test_regular_motion_still_requires_axes_confirmation(self):
         config = self.profile()
         config["control"]["trial_mode"] = False
