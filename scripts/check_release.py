@@ -18,6 +18,12 @@ CONFIGS = {
     'config.yaml', 'config.normal-restore.yaml', 'config.full-function.template.yaml',
     'config.gripper-startup-ab.yaml', 'config.recording-d435.yaml',
 }
+DOC_PAIRS = {
+    'README.md': 'README-ZH.md',
+    'docs/ENVIRONMENT.md': 'docs/ENVIRONMENT-ZH.md',
+    'docs/VALIDATION.md': 'docs/VALIDATION-ZH.md',
+    'THIRD_PARTY_NOTICES.md': 'THIRD_PARTY_NOTICES-ZH.md',
+}
 FILES = {
     '.env.example', '.gitattributes', '.gitignore', 'README.md', 'THIRD_PARTY_NOTICES.md',
     'requirements.txt', 'teleop.sh', 'full_test.sh', 'gripper_ab.sh', 'record_d435.sh',
@@ -25,7 +31,7 @@ FILES = {
     'notices/XRoboToolkit-Sample-LICENSE.txt', 'scripts/check_release.py',
     'toolkit/tests/fixtures/controller_dh.json',
     'toolkit/tests/fixtures/synthetic_stop_feedback.json',
-}
+} | set(DOC_PAIRS.values())
 RULES = {
     'private-key material': r'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----',
     'GitHub token': r'\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b',
@@ -76,8 +82,24 @@ def main():
         for label, pattern in RULES.items():
             if re.search(pattern, text):
                 errors.append(f'{name}: possible {label}; inspect locally')
-        if name == 'README.md' and re.search('[\u3400-\u9fff]', text):
-            errors.append('README.md: the default README must be English')
+        if name in DOC_PAIRS:
+            navigation = f'English | [简体中文]({PurePosixPath(DOC_PAIRS[name]).name})'
+            body = '\n'.join(line for line in text.splitlines() if line.strip() != navigation)
+            if re.search('[\u3400-\u9fff]', body):
+                errors.append(f'{name}: keep the default document in English')
+    for english, chinese in DOC_PAIRS.items():
+        english_path, chinese_path = ROOT / english, ROOT / chinese
+        if not english_path.is_file() or not chinese_path.is_file():
+            errors.append(f'{english}: missing English/Chinese document pair')
+            continue
+        english_text, chinese_text = english_path.read_text(), chinese_path.read_text()
+        if f'English | [简体中文]({PurePosixPath(chinese).name})' not in english_text:
+            errors.append(f'{english}: missing Chinese language link')
+        if f'[English]({PurePosixPath(english).name}) | 简体中文' not in chinese_text:
+            errors.append(f'{chinese}: missing English language link')
+        blocks = r'^```[^\n]*\n(.*?)^```[ \t]*$'
+        if re.findall(blocks, english_text, re.M | re.S) != re.findall(blocks, chinese_text, re.M | re.S):
+            errors.append(f'{chinese}: command/code blocks differ from the English document')
     for filename in sorted(CONFIGS):
         config = yaml.safe_load((ROOT / 'toolkit' / filename).read_text())
         if config['robot']['ip'] != '192.0.2.1':

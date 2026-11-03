@@ -1,5 +1,7 @@
 # Validation scope
 
+English | [简体中文](VALIDATION-ZH.md)
+
 The repository contains source and tests, not a deployment's recordings, runtime logs, local configurations, credentials, or device identifiers. Generated reports belong in an ignored local directory or a temporary path.
 
 ## Offline release check

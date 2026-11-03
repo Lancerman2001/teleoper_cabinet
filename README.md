@@ -1,5 +1,9 @@
 # PICO4U Teleoperation and RealSense Recording
 
+English | [简体中文](README-ZH.md)
+
+English is the default documentation language. Simplified Chinese counterparts use the `-ZH.md` suffix, with language links at the top of each page.
+
 Relative Cartesian teleoperation for a six-axis RealMan arm, optional joystick fine control, independent gripper commands, and local recording from one RealSense D435/D435i. The right controller operates the robot; the left controller selects the control mode and records RGB, depth, or both alongside measured joint states.
 
 ## Requirements and installation

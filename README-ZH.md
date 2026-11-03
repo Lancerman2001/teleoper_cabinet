@@ -1,0 +1,221 @@
+# PICO4U 遥操作与 RealSense 记录
+
+[English](README.md) | 简体中文
+
+文档默认使用英文，简体中文对应版本统一采用 `-ZH.md` 后缀，并在每页顶部提供语言切换链接。
+
+本项目为六轴 RealMan 机械臂提供相对笛卡尔遥操作、可选的摇杆精调、独立夹爪指令，以及单台 RealSense D435/D435i 的本地记录。右手柄控制机器人；左手柄选择控制模式，并将 RGB、深度或双流图像与实测关节状态一同记录。
+
+## 环境要求与安装
+
+支持的部署目标为 **Ubuntu 22.04、Linux x86_64 和 CPython 3.10**。原生 SDK 必须与 Python ABI 和操作系统匹配。外部 PC Service 和头显应用需要单独安装。
+
+| 层次 | 要求 |
+|---|---|
+| 系统 | Git、支持 C++17 的编译器、CMake 3.14 或更新版本、Python 开发头文件与 `venv`、libusb、libudev |
+| Python 运行时 | NumPy 2.2.6、PyYAML 6.0.3、Pillow 12.3.0、`robotic-arm` 1.1.6 |
+| 图像编码 | `opencv-python-headless` 4.12.0.88 |
+| XR 输入 | 根据 [ENVIRONMENT-ZH.md](docs/ENVIRONMENT-ZH.md) 中的固定源码构建 XRoboToolkit 原生客户端与 Python 绑定 |
+| 相机 | `pyrealsense2` 2.59.1.11053，使用与平台对应、包含哈希校验的 wheel 依赖规格 |
+| 外部应用 | 兼容的 XRoboToolkit PC Service 和 PICO 客户端；需要联合验证版本组合 |
+| 硬件 | 受支持的 RealMan 控制器、PICO4U，以及可选的 D435/D435i；相机需使用 USB 3 并具备设备访问权限 |
+
+在未激活 ROS 或 Conda 环境的新终端中，克隆本仓库并进入仓库根目录，然后安装：
+
+```bash
+sudo apt update
+sudo apt install -y git build-essential cmake python3.10 python3.10-venv python3.10-dev libusb-1.0-0 libudev1
+
+/usr/bin/python3.10 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r toolkit/requirements-build.txt
+python -m pip install -r requirements.txt
+```
+
+接着[构建 XR 原生客户端与绑定](docs/ENVIRONMENT-ZH.md)，并单独安装 RealSense wheel：
+
+```bash
+python -m pip install --require-hashes --no-deps -r toolkit/requirements-realsense.txt
+```
+
+RealSense 哈希仅适用于 CPython 3.10 Linux x86_64 wheel。其他平台需要使用各自经过核验的 wheel 和哈希。Python 包导入成功，不代表 USB 权限、相机、PC Service 或机械臂通信已经可用。
+
+本仓库不包含虚拟环境、SDK 二进制、PC Service 安装器、头显安装包、现场配置或标定数据。详细的源码构建步骤、解释器覆盖方式和 USB 设置见 [ENVIRONMENT-ZH.md](docs/ENVIRONMENT-ZH.md)。
+
+## 部署边界
+
+本项目是本地机器人控制工具，不是 Web 应用，也不是经过身份认证的远程控制服务。它不提供用户账号、认证网关或面向互联网的控制 API。应将机械臂控制器和 XR 传输部署在受控网络中；不要将厂商服务暴露到公网，也不要把可信本地连接理解为已经提供身份认证。
+
+发布配置使用仅用于文档示例的地址，不包含相机标识，且**现场设置尚未确认**。真实运动需要本地配置、`--enable-motion`，以及在终端输入不区分大小写的 **`OK`** 确认。启动器不会自动输入确认，也不会在开机时启动运动。只读命令仍可能连接真实硬件；它们与下文的离线命令不同。
+
+本软件不是经过认证的安全系统。软件限制、SDK 成功返回以及虚拟测试，均不能证明物理停止性能、避障能力或工作空间安全。启用运动之前，必须在部署现场核对物理急停、坐标方向、工具设置和停止响应。
+
+## 离线验证
+
+以下命令不会连接真实硬件：
+
+```bash
+python -m pip check
+./teleop.sh --help
+./teleop.sh verify --report /tmp/teleop-verification.json
+./teleop.sh demo --dry-run --output /tmp/teleop-demo
+./run_in_env.sh python -c 'import pyrealsense2'
+```
+
+`verify` 运行模拟设备和 SDK 边界测试。`demo --dry-run` 使用合成输入与图像，并要求执行器发送次数为零。它不验证实际 VR、相机或机械臂链路。验证范围和部署检查见 [VALIDATION-ZH.md](docs/VALIDATION-ZH.md)。
+
+## 本地配置
+
+填写任何现场信息之前，先复制模板。以 `.local.yaml` 结尾的文件已被 Git 排除。
+
+```bash
+cp toolkit/config.yaml toolkit/config.local.yaml
+cp toolkit/config.normal-restore.yaml toolkit/config.normal-restore.local.yaml
+cp toolkit/config.full-function.template.yaml toolkit/config.full-function.local.yaml
+cp toolkit/config.gripper-startup-ab.yaml toolkit/config.gripper-startup-ab.local.yaml
+cp toolkit/config.recording-d435.yaml toolkit/config.recording-d435.local.yaml
+```
+
+| 模板 | 用途 |
+|---|---|
+| `config.yaml` | 通用控制配置；现场检查完成之前会拒绝启用运动 |
+| `config.normal-restore.yaml` | 全功能本地配置所引用的非单次恢复配置 |
+| `config.full-function.template.yaml` | 粗定位、摇杆精调、夹爪和分段记录 |
+| `config.gripper-startup-ab.yaml` | 仅夹爪冷启动流程；全程禁用机械臂控制 |
+| `config.recording-d435.yaml` | 相机记录与机械臂只读反馈 |
+
+编辑准备使用的每一份本地配置：
+
+- 根据部署现场填写 `robot.ip`、端口、型号、输出目录和可选的相机串号。相对记录路径以配置文件所在目录为基准解析。
+- 将全功能配置的 `control.one_shot_restore_config` 设置为非单次本地恢复配置。模板提供的相对文件名为同目录下的 `config.normal-restore.local.yaml`。
+- 核对当前工作坐标系、工具坐标系和控制器限位。通过只读输入检查确认手柄轴，再以低速核对机械臂的实际运动方向。
+- 完成物理急停检查后才能设置 `safety.emergency_stop_confirmed`。各坐标轴确认字段也只能在相应检查完成后设置。
+- 通用配置在机械臂运动之前，还需要经过核验的有限笛卡尔工作空间。全功能试验明确不设置笛卡尔工作空间盒，且不限制运动总时长；关节、跟踪、输入和停止检查仍然生效。只有在评估实际操作区域及这些设置之后，才能使用该试验配置。
+
+不要仅为消除校验错误而打开确认标志。发布模板在完成配置之前，会有意拒绝真实运动校验。
+
+## 运行系统
+
+### 1. 连接与检查
+
+启动兼容的 PC Service，连接 PICO 应用并启用输入发送。确认计算机能够访问机械臂控制器。同一时间只运行一个 XR 反馈客户端。
+
+```bash
+# Robot and gripper feedback only; no VR input or actuator writes.
+./teleop.sh --config "$PWD/toolkit/config.local.yaml" status
+
+# Controller inputs only; no robot or camera connection.
+./teleop.sh --config "$PWD/toolkit/config.full-function.local.yaml" motion-inputs --seconds 30
+
+# Robot and VR feedback with target calculation; no actuator writes.
+./teleop.sh --config "$PWD/toolkit/config.local.yaml" dry-run
+```
+
+最后一条命令会连接真实设备。硬件不可用时应使用 `demo`，而不是 `dry-run`。
+
+### 2. 按需初始化夹爪
+
+断电重启后，在进行全功能遥操作之前，先使用仅夹爪流程：
+
+使用已被 Git 忽略的本地夹爪配置，填写控制器地址，并在完成物理检查后设置急停确认。保持 `control.arm_enabled: false`，清空夹爪开合区域；不要在受 Git 跟踪的模板中保存现场设置。
+
+```bash
+./gripper_ab.sh --config "$PWD/toolkit/config.gripper-startup-ab.local.yaml" --enable-motion
+```
+
+输入 `OK`，松开 A/B 并等待新鲜输入。A 可以恢复工具供电，或初始化／打开夹爪；确认就绪反馈之前，B 不会生效。如果 A 仅恢复了 12 V，在程序提示需要初始化后，再按一次 A。请求处理中不会排队接收新请求。此流程不发送机械臂目标、对齐、回零或机械臂停止指令。
+
+### 3. 启动全功能遥操作
+
+完成本地检查后执行：
+
+```bash
+# Validate and create a fresh profile without starting device IO.
+./full_test.sh --template "$PWD/toolkit/config.full-function.local.yaml" --prepare-only
+
+# Create another fresh profile, then wait for the operator's OK confirmation.
+./full_test.sh --template "$PWD/toolkit/config.full-function.local.yaml"
+```
+
+`--prepare-only` 使用相同的真实运动配置校验，因此同样要求完成现场确认。它不会初始化硬件，也不会消费该配置。
+
+每次运行都会在 `toolkit/runs/` 下创建唯一配置，并在 `logs/` 下保存终端日志。单次消费标记用于防止复用已领取的配置。配置与其消费标记应成对保留；需要新一轮运行时重新执行启动器，不要删除标记。通过相同输出目录并发启动的进程会被进程锁拒绝。
+
+按提示松开全部控制键。粗定位模式下，按下并松开右 Trigger 完成对齐，然后按住右手**侧面的 Grip 握持键**运动。前方 Trigger 不是运动许可键。结束会话时，松开右 Grip、等待停止确认，再按 Ctrl+C。若出现反馈、停止或 SDK 错误，应先停止并排查，再恢复操作。
+
+通用控制的直接入口仍然可用：
+
+```bash
+./teleop.sh --config "$PWD/toolkit/config.local.yaml" run --enable-motion
+```
+
+该入口使用对应本地配置中的功能和时长预算，不会自动启用全功能试验。
+
+## 手柄按键映射
+
+| 输入 | 功能 |
+|---|---|
+| 右 Trigger | 在 Grip 松开时建立／冻结粗定位的手柄到机械臂坐标轴对齐 |
+| 按住右侧 Grip | 提供运动许可；粗定位跟随手部相对位姿，精调跟随摇杆输入 |
+| 松开右 Grip | 停止机械臂，并结束当前运动段 |
+| 右 A / B | 打开／闭合夹爪；新鲜输入就绪后，不依赖对齐或 Grip |
+| 左实体 Y | 在 Grip 和 Trigger 松开、双杆回中且停止门禁已解除时，切换粗定位／精调 |
+| 精调时右杆左／右 | J6 正向／负向；从夹爪前方向机械臂看，分别为逆时针／顺时针 |
+| 精调时右杆上／下 | 当前 Arm_Tip +Z / -Z |
+| 精调时左杆左／右 | 按模板中的符号约定，对应当前 Arm_Tip -Y / +Y；需要现场核对 |
+| 精调时左杆上／下 | World +Z / -Z，转换到当前工作坐标系 |
+| 左 Grip | 记录空闲时开始一个分段 |
+| 左 Trigger | 结束并保存当前分段 |
+| 左 X | 空闲时循环切换 RGB -> 深度 -> RGB＋深度 -> RGB |
+
+精调模式每帧按**每只摇杆分别**选择 X/Y 中绝对值最大的分量。绝对值完全相等时保留上一通道。两只摇杆可以各贡献一个分量；合成平移向量统一受一个总模长限制。仅输入右杆 X 时，通过 FK 检查后只改变 J6。旋转与平移组合输入时使用一个统一 IK 规划，其他关节也可能运动。精调不会把手部位姿位移作为运动目标，但仍要求有效、新鲜的 XR 输入。
+
+摇杆回中会请求停止。精调中保持 Grip 重新接合，需要停止确认及新鲜的真实回中样本；由 Grip 松开触发的停止，则要求在停止后实际松开 Grip。切回粗定位之后，需要重新用 Trigger 对齐。
+
+## 运动限制与停止
+
+全功能模板将粗定位与精调的**指令速度上限**设置为一致：
+
+| 限制 | 粗定位 | 精调 |
+|---|---:|---:|
+| 笛卡尔平移 | 30 mm/s | 30 mm/s |
+| 笛卡尔姿态／J6请求 | 9 deg/s | 9 deg/s |
+| 每个关节 | 12 deg/s | 12 deg/s |
+| 50 Hz下的关节单步 | 0.24 deg | 0.24 deg |
+
+粗定位限制在 `safety` 中配置；精调请求和可选覆盖参数位于 `control.fine`。精调采用 0.15 死区和二次响应曲线，指令前导限制为 2 mm / 2 deg。摇杆小幅偏转、IK 回溯或反馈约束都可能使实际速度降低。这些是软件指令限制，不是厂家设计上限，也不是经过认证的实体瞬时速度限制。
+
+输入超时为 200 ms。全功能试验保留 10 deg 关节限位余量、5 deg 关节跟踪误差界限，以及 **2 s 停止确认期限**。停止会禁止后续机械臂目标，且不会追加 CANFD 位置保持目标。仅有 SDK 成功返回并不足够：重新接合之前，独立反馈样本必须通过稳定窗口和新鲜度检查。稳定窗口阈值不是松开控制后总漂移量的界限。
+
+全功能配置不限制总运行时长。调整该预算不会关闭跟踪、关节限位、输入或停止检查。非单次／通用配置有自己的时长预算。本软件不实现障碍物避让，也不保证停止后零超调。
+
+## 相机与机器人状态记录
+
+单台 D435/D435i 可以记录 `rgb`、`depth` 或 `rgbd`。每次能够检测到的新 VR 输入连接都默认恢复 RGB；正常结束分段后保留所选模式。空闲时，每次新鲜的 X 按下事件切换一次模式。启动、记录或保存期间会锁定模式选择。输入不连续可能使分段以不完整状态结束。对于时间戳连续、持续时间极短的重连，SDK 缓存流可能无法将其区分出来。
+
+```bash
+# Camera recording and robot feedback only; no arm or gripper actuation.
+./record_d435.sh --config "$PWD/toolkit/config.recording-d435.local.yaml"
+```
+
+RGB 保存为 JPEG；原始 Z16 深度保存为无损16位 PNG，元数据中包含 `depth_scale`。默认请求为640x480、30 FPS，实际协商的流配置会被记录。RGB 和深度不会自动对齐或滤波。
+
+每个分段包含 `episode.json`、`events.jsonl`、`states.jsonl`、`frames.jsonl`，以及所选图像流的目录。机器人记录包含六个关节的实测角度、相邻实测增量、相对首个有效状态的增量，以及可用的指令增量。无效间隔会重置相邻增量的基准，并显式保留这一情况，不会虚构连续性。
+
+机械臂读取时间区间与相机设备／接收时间戳，通过计算机单调时钟和有界状态配对建立关联。这是估计关系，不是硬件同步，也不是已知的曝光时间标定。相机内参和出厂深度到RGB外参，不能替代相机到机械臂的手眼标定。当前实现是本地单相机记录；多相机采集、ZED 支持和实时网络视频分发不在本次发布范围内。
+
+## 仓库结构与私有数据
+
+| 路径 | 内容 |
+|---|---|
+| `toolkit/teleop_toolkit/` | 控制、SDK 适配、停止、记录和规划 |
+| `toolkit/tests/` | 离线回归与合成设备测试 |
+| `toolkit/config*.yaml` | 通用配置模板 |
+| `docs/` | 环境与验证说明 |
+| `toolkit/runs/`、`toolkit/reports/`、`logs/`、`datasets/` | 本地生成输出，已被 Git 排除 |
+
+不要提交本地配置、设备地址／串号、凭据、环境目录、数据集、日志或消费标记。生成的记录可能包含图像、手柄运动、机械臂位姿和现场配置；分享之前需要审查。仓库不包含明文账号存储或默认登录凭据。
+
+发布变更之前，检查确切的暂存文件列表与差异，在待发布源码上运行离线测试，并核查凭据和机器专属配置。不要上传整个现场部署目录。第三方来源与许可证说明见 [THIRD_PARTY_NOTICES-ZH.md](THIRD_PARTY_NOTICES-ZH.md)。
+
+运行 `./run_in_env.sh python scripts/check_release.py`，检查发布白名单、常见凭据模式和模板未确认状态。这项预检用于补充人工审查，不能检测出所有可能的信息泄露。

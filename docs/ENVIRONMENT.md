@@ -1,5 +1,7 @@
 # Environment and deployment
 
+English | [简体中文](ENVIRONMENT-ZH.md)
+
 This document describes a reproducible software installation for **Ubuntu 22.04, Linux x86_64, CPython 3.10**. It does not initialize hardware, install a boot-time motion service, or supply site configuration. Run installation commands from the repository root in a terminal without an active ROS or Conda environment.
 
 ## Dependency layers
