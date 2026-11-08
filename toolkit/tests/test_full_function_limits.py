@@ -11,15 +11,17 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 
 from teleop_toolkit import hardware
+from published_profile import simulated_full_profile
 from teleop_toolkit.config import load_config, validate_config
 from teleop_toolkit.fine_control import FineIntent, FinePlanner
 from teleop_toolkit.planner import ReachabilityPlanner
+from teleop_toolkit.math3d import Pose, angle_between, euler_to_quat
 from teleop_toolkit.runtime import run_live
 from teleop_toolkit.simulation import SimulatedRobot
 
 
-FULL_RATES = dict(max_linear_speed_m_s=.03, max_angular_speed_deg_s=9,
-                  max_joint_velocity_deg_s=12, max_joint_step_deg=.24)
+FULL_RATES = dict(max_linear_speed_m_s=.04, max_angular_speed_deg_s=12,
+                  max_joint_velocity_deg_s=16, max_joint_step_deg=.32)
 NORMAL_RATES = dict(max_linear_speed_m_s=.02, max_angular_speed_deg_s=6,
                     max_joint_velocity_deg_s=8, max_joint_step_deg=.16)
 
@@ -45,6 +47,44 @@ def full_profile():
 
 
 class FullFunctionConfigTests(unittest.TestCase):
+    def test_live_template_higher_rates_generate_bounded_coarse_and_fine_steps(self):
+        config = simulated_full_profile()
+        validate_config(config, motion=True)
+        robot = SimulatedRobot()
+        q = np.zeros(6)
+        measured = robot.fk(q)
+        planner = ReachabilityPlanner(robot.solve_ik, robot.lower_deg, robot.upper_deg,
+            dict(config['safety'], control_rate_hz=config['control']['rate_hz']))
+        planner.reset(measured, q)
+        target = Pose(measured.position + [0., 0., .005], measured.quaternion)
+        translation = planner.plan(target, measured, q, .02)
+        self.assertTrue(translation.accepted)
+        self.assertAlmostEqual(np.linalg.norm(translation.pose.position-measured.position), .0008)
+        planner.reset(measured, q)
+        target = Pose(measured.position, euler_to_quat([0., 0., np.deg2rad(1.)]))
+        rotation = planner.plan(target, measured, q, .02)
+        self.assertTrue(rotation.accepted)
+        self.assertAlmostEqual(np.rad2deg(angle_between(rotation.pose.quaternion, measured.quaternion)),
+                               .24, delta=2e-6)
+        options = config['control']['fine']
+        fine = FinePlanner(planner, robot.fk, linear_speed_m_s=options['linear_speed_m_s'],
+            j6_speed_deg_s=options['j6_speed_deg_s'],
+            **{key: options[key] for key in ('max_linear_speed_m_s', 'max_angular_speed_deg_s',
+                'max_joint_velocity_deg_s', 'max_joint_step_deg',
+                'max_position_lead_m', 'max_orientation_lead_deg')})
+        for axis in ('right_y', 'right_x'):
+            with self.subTest(axis=axis):
+                planner.reset(measured, q)
+                result = fine.plan(FineIntent(axis, 1.), measured, q, .02)
+                self.assertTrue(result.accepted)
+                if axis == 'right_y':
+                    self.assertAlmostEqual(np.linalg.norm(result.pose.position-measured.position), .0008)
+                else:
+                    self.assertAlmostEqual(abs(result.joint_deg[5]), .24)
+                self.assertLessEqual(np.max(np.abs(result.joint_deg-q)), .32+1e-9)
+                for key, value in FULL_RATES.items():
+                    self.assertEqual(getattr(planner, key), value)
+
     def test_valid_opt_in_accepts_exact_rates_without_mutating_config(self):
         config = full_profile()
         before = deepcopy(config)

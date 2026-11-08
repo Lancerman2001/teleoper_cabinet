@@ -181,12 +181,21 @@ def build_parser():
         "record-episodes": "左手控制D435分段录制，机械臂/夹爪只读，不执行动作",
         "left-inputs": "PICO4U左手按键回读，不连接机械臂或相机",
         "motion-inputs": "PICO4U双拨杆及左Y只读回读，不连接机械臂或相机",
+        "align-episode": "离线生成图像/关节对齐、30Hz训练索引与时间质量报告，不连接设备",
     }
     sub = {}
     for name, description in descriptions.items():
         sub[name] = commands.add_parser(name, help=description, description=description)
         sub[name].add_argument("--config", default=argparse.SUPPRESS, help="配置文件")
     sub["verify"].add_argument("--report")
+    sub["align-episode"].add_argument("episode", help="已结束录制的 episode 目录")
+    sub["align-episode"].add_argument("--output", help="新的输出目录；默认在 episode 内创建独立目录")
+    sub["align-episode"].add_argument("--fps", type=int, default=30, help="训练时间轴频率，默认30Hz")
+    sub["align-episode"].add_argument("--max-state-gap-ms", type=float, default=50.)
+    sub["align-episode"].add_argument("--max-image-age-ms", type=float, default=100.)
+    sub["align-episode"].add_argument("--max-gripper-age-ms", type=float, default=200.)
+    sub["align-episode"].add_argument("--calibration", help="经过实测填写的时间标定JSON；未提供时不认定训练可用")
+    sub["align-episode"].add_argument("--max-calibration-error-ms", type=float, default=20.)
     sub["demo"].add_argument("--output", help="样例会话的父目录")
     sub["demo"].add_argument("--steps", type=int, default=240)
     sub["demo"].add_argument("--dry-run", action="store_true", help="同时验证模拟执行器调用为零")
@@ -212,6 +221,15 @@ def main(argv=None):
         parser.print_help()
         return
     try:
+        if args.command == "align-episode":
+            from .time_alignment import align_episode
+
+            result = align_episode(args.episode, output=args.output, fps=args.fps,
+                max_state_gap_ms=args.max_state_gap_ms, max_image_age_ms=args.max_image_age_ms,
+                max_gripper_age_ms=args.max_gripper_age_ms, calibration=args.calibration,
+                max_calibration_error_ms=args.max_calibration_error_ms)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return
         config = load_config(args.config)
         if getattr(args, "record_episodes", False) or getattr(args, "camera_mode", None):
             episodes = config["recording"].setdefault("episodes", {})

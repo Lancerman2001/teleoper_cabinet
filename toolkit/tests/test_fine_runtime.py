@@ -131,8 +131,8 @@ class FineRuntimeTests(unittest.TestCase):
         config["recording"]["episodes"] = {"enabled": False}
         clock = VirtualClock()
         robot = FineLoopRobot(clock, config["robot"], motion=motion)
-        # The real backend receives this same setting from run_live. Keep the
-        # fake proof validator consistent with the monitor's configured deadline.
+        # Mirror the setting passed to the real backend by run_live; the fake
+        # proof validator must use the monitor's configured deadline.
         robot.stop_confirmation_timeout_s = float(
             config['safety'].get('stop_confirmation_timeout_s', 1.))
         source = FineLoopSource(clock, always_active=always_active, invalid_at=invalid_at)

@@ -11,6 +11,8 @@ import uuid
 
 import numpy as np
 
+from .timebase import TIME_SCHEMA_VERSION, clock_metadata, gripper_timing, state_timing
+
 
 def jsonable(value):
     if isinstance(value, np.ndarray):
@@ -27,19 +29,27 @@ def jsonable(value):
 
 
 def dump_line(stream, value):
+    value = dict(value, log_write_started_ns=time.monotonic_ns())
     stream.write(json.dumps(jsonable(value), ensure_ascii=False, allow_nan=False) + "\n")
 
 
 class SessionRecorder:
-    def __init__(self, root, metadata, camera_config=None, *, episode_config=None):
+    def __init__(self, root, metadata, camera_config=None, *, episode_config=None,
+                 telemetry_config=None):
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
         self.path = Path(root).expanduser().resolve() / f"session-{stamp}-{uuid.uuid4().hex[:8]}"
         self.path.mkdir(parents=True, exist_ok=False)
         self.metadata = dict(metadata, schema_version=1, started_utc=datetime.now(timezone.utc).isoformat(),
                              started_monotonic_ns=time.monotonic_ns(),
                              time_basis="PC monotonic_ns; UTC is a separate wall-clock label", hardware_synchronized=False)
+        self.metadata["recording_clock"] = clock_metadata(self.metadata["started_monotonic_ns"])
         self.states = (self.path / "states.jsonl").open("w", encoding="utf-8")
         self.events = (self.path / "events.jsonl").open("w", encoding="utf-8")
+        self.telemetry = None
+        if (telemetry_config or {}).get("async", False):
+            from .telemetry import AsyncTelemetryWriter
+            self.telemetry = AsyncTelemetryWriter({"states": self.states, "events": self.events},
+                queue_size=telemetry_config.get("queue_size", 2048))
         self.camera_config = camera_config or {"enabled": False}
         self.camera = self.thread = self.index = None
         self.camera_error = None
@@ -60,6 +70,8 @@ class SessionRecorder:
                 "headset_model": "PICO4U", "model_source": "operator_reported",
                 "adapter": "xrobotoolkit_sdk", "left_pose_controls_robot": False,
                 "left_physical_button_validation": "pending_operator_readback",
+                "episode_start_gesture": "left Grip hold then all-left-buttons release",
+                "episode_start_hold_ms": episode_config.get("start_hold_ms", 1000),
             }
             self.episodes = EpisodeRecorder(episode_config, self.path / "episodes", self.metadata)
         self._save_metadata()
@@ -163,8 +175,17 @@ class SessionRecorder:
         self._write_frame(lambda path: image.save(path, "JPEG"), timestamp_ns, timestamp_ns, synthetic=True)
 
     def event(self, event, timestamp_ns=None):
-        dump_line(self.events, dict(event, pc_monotonic_ns=time.monotonic_ns() if timestamp_ns is None else timestamp_ns))
-        self.events.flush()
+        row = dict(event, pc_monotonic_ns=time.monotonic_ns() if timestamp_ns is None else timestamp_ns)
+        row["log_submitted_ns"] = time.monotonic_ns()
+        if self.telemetry is not None:
+            self.telemetry.submit("events", jsonable(row))
+        else:
+            dump_line(self.events, row)
+            self.events.flush()
+
+    @property
+    def telemetry_error(self):
+        return None if self.telemetry is None else self.telemetry.error
 
     def state(self, row):
         state_time = row.get("state_timestamp_ns", row["pc_monotonic_ns"])
@@ -172,6 +193,11 @@ class SessionRecorder:
             frame = next((dict(frame) for frame in reversed(self.recent_frames)
                           if frame["timestamp_ns"] <= state_time), None)
         row = dict(row)
+        row["time_schema_version"] = TIME_SCHEMA_VERSION
+        row["session_state_index"] = self.row_count
+        row.setdefault("state_timing", state_timing(row))
+        row.setdefault("gripper_timing", gripper_timing(row.get("gripper")))
+        row["log_submitted_ns"] = time.monotonic_ns()
         row["camera_frame"] = frame
         if frame is not None:
             row["camera_age_ms"] = (state_time - frame["timestamp_ns"]) / 1e6
@@ -183,9 +209,12 @@ class SessionRecorder:
                 row["image_pairing_status"] = "no_recent_image"
             else:
                 row["image_pairing_status"] = "recent_PC_timestamp_only"
-        dump_line(self.states, row)
+        if self.telemetry is not None:
+            self.telemetry.submit("states", jsonable(row))
+        else:
+            dump_line(self.states, row)
         self.row_count += 1
-        if self.row_count % 25 == 0:
+        if self.telemetry is None and self.row_count % 25 == 0:
             self.states.flush()
         if self.episodes is not None:
             try:
@@ -225,8 +254,11 @@ class SessionRecorder:
                 self.camera_error = self.camera_error or "camera worker did not finish within 2 seconds"
         elif self.camera is not None:
             self.camera.release()
-        self.states.close()
-        self.events.close()
+        if self.telemetry is not None:
+            self.metadata["telemetry"] = self.telemetry.close()
+        else:
+            self.states.close()
+            self.events.close()
         with self.io_lock:
             self.closed = True
             if self.index is not None:
@@ -239,4 +271,8 @@ class SessionRecorder:
                     self.metadata["result"] = "recording_fault"
             if self.camera_error:
                 self.metadata["result"] = "recording_fault"
+            if self.telemetry_error:
+                self.metadata["result"] = "recording_fault"
+                self.metadata["error"] = self.metadata.get("error") or self.telemetry_error
+                self.metadata["recording_result"] = "failed_or_incomplete"
             self._save_metadata()

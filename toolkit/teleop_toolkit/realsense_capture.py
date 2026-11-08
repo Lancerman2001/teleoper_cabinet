@@ -198,7 +198,7 @@ class RealSenseCapture:
                 streams[name] = self._profile_metadata(stream_profile)
                 profiles[name] = stream_profile
             metadata = {
-                "backend": "realsense", "mode": self.mode,
+                "backend": "realsense", "mode": self.mode, "sdk_version": getattr(sdk, "__version__", None),
                 "device": {"serial": serial, "model": model,
                            "firmware": _device_info(actual_device, sdk, "firmware_version"),
                            "usb_type": _device_info(actual_device, sdk, "usb_type_descriptor")},
@@ -377,6 +377,9 @@ class RealSenseCapture:
             metadata["raw_frame_metadata"] = self._raw_metadata(frame)
             metadata["raw_frame_metadata_notes"] = dict(_RAW_METADATA_NOTES)
             metadata["image_encoding"] = "bgr8" if stream == "rgb" else "z16"
+            metadata["pc_available_ns"] = time.monotonic_ns()
+            metadata["exposure_center_available"] = "sensor_timestamp_us" in metadata["raw_frame_metadata"]
+            metadata["exposure_time_corrected"] = False
             results.append(CameraFrame(stream, image, number, timestamp, domain,
                                        anchor["received_ns"], estimated, source, metadata))
         return results

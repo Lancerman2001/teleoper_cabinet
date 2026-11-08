@@ -16,6 +16,7 @@ from .recording import SessionRecorder
 from .stop_monitor import StopMonitor
 from .stop_gate import ArmStopGate
 from .speedup import StopValidatedPlanner
+from .timebase import xr_timing
 
 
 class MotionBudgetExpired(RuntimeError):
@@ -183,18 +184,27 @@ def print_episode_status(recorder):
     if status is None:
         return
     display = tuple(status.get(key) for key in ("state", "mode", "error", "path", "input_ready", "last_result",
+                                               "start_confirmation_pending", "start_release_required",
                                                "xr_stream_online", "xr_connection_generation", "pending_rgb_reset"))
     if display == getattr(recorder, "_episode_display", None):
         return
     recorder._episode_display = display
     modes = {"rgb": "RGB彩色", "depth": "原始深度", "rgbd": "RGB＋深度"}
-    states = {"IDLE": "待机", "STARTING": "相机初始化中", "RECORDING": "录制中",
+    states = {"IDLE": "待机，未录制", "STARTING": "相机初始化中", "RECORDING": "录制中",
               "SAVING": "保存中", "ERROR": "录制故障", "CLOSED": "已关闭"}
     text = f"采集：{states.get(status.get('state'), status.get('state'))}；模式={modes.get(status.get('mode'), status.get('mode'))}"
+    if status.get("state") == "IDLE":
+        hold_s = status.get("start_hold_ms", 1000) / 1000
+        if status.get("start_release_required"):
+            text += f"；已长按满{hold_s:g}秒，请松开左Grip确认开始"
+        elif status.get("start_confirmation_pending"):
+            text += f"；继续按住左Grip满{hold_s:g}秒，再松开确认开始"
+        else:
+            text += f"；左X选择模式，左Grip长按{hold_s:g}秒后松开才开始录制"
     if status.get("error"):
         text += f"；错误={status['error']}"
     if status.get("path"):
-        text += f"；目录={status['path']}"
+        text += f"；{'上一段目录' if status.get('state') == 'IDLE' else '目录'}={status['path']}"
     if status.get("last_result"):
         labels = {"completed": "已完整保存", "incomplete": "已保存，但数据不完整", "failed": "保存或采集失败"}
         text += "；上一段=" + labels.get(status["last_result"], status["last_result"])
@@ -313,11 +323,23 @@ def dispatch(decision, robot, backend, enable_motion, counters, fresh_check=None
             raise RuntimeError('Arm target blocked until a real fresh Grip release after stop confirmation')
         require_fresh()
         counters["arm_attempts"] = counters.get("arm_attempts", 0) + 1
-        if backend == "joint":
-            robot.send_joint(decision.plan.joint_deg)
-        else:
-            robot.send_pose(decision.plan.pose)
+        command = dict(event="arm_command", command_id=counters["arm_attempts"], backend=backend,
+                       joint_deg=decision.plan.joint_deg,
+                       pose=None if getattr(decision.plan, "pose", None) is None else decision.plan.pose.as_dict(),
+                       segment_id=decision.segment_id, started_ns=time.monotonic_ns(),
+                       sdk_acknowledged=False, physical_execution_timestamp_ns=None)
+        try:
+            if backend == "joint":
+                robot.send_joint(decision.plan.joint_deg)
+            else:
+                robot.send_pose(decision.plan.pose)
+        except Exception as exc:
+            if recorder is not None:
+                recorder.event(dict(command, finished_ns=time.monotonic_ns(), error=str(exc)))
+            raise
         counters["arm_tx"] += 1
+        if recorder is not None:
+            recorder.event(dict(command, finished_ns=time.monotonic_ns(), sdk_acknowledged=True))
         require_fresh()
     if decision.gripper_position is not None:
         require_fresh()
@@ -325,19 +347,31 @@ def dispatch(decision, robot, backend, enable_motion, counters, fresh_check=None
             gripper_worker.submit(decision.gripper_position, deadline_ns=gripper_deadline_ns)
         else:
             counters["gripper_attempts"] = counters.get("gripper_attempts", 0) + 1
-            robot.set_gripper(decision.gripper_position)
+            started_ns = time.monotonic_ns()
+            try:
+                robot.set_gripper(decision.gripper_position)
+            except Exception as exc:
+                if recorder is not None:
+                    recorder.event(dict(event="gripper_command", position=decision.gripper_position,
+                        started_ns=started_ns, finished_ns=time.monotonic_ns(), sdk_acknowledged=False,
+                        error=str(exc)))
+                raise
             counters["gripper_tx"] += 1
+            if recorder is not None:
+                recorder.event(dict(event="gripper_command", position=decision.gripper_position,
+                    started_ns=started_ns, finished_ns=time.monotonic_ns(), sdk_acknowledged=True))
         require_fresh()
 
 
 def record_tick(recorder, decision, snapshot, frame, engine, counters, *, now_ns, mode, simulation=False,
-                left_controls=None, robot=None):
+                left_controls=None, robot=None, timing=None):
     record_controller_motion_status_events(robot, recorder)
     for event in decision.events:
         recorder.event(event, now_ns)
     plan = decision.plan
     recorder.state({
         "pc_monotonic_ns": now_ns, "mode": mode, "simulation": simulation,
+        "control_timing": timing,
         "state_timestamp_ns": snapshot_recording_timestamp(snapshot),
         "state_timestamp_source": "PC joint/TCP query midpoint estimate; controller sample time unavailable",
         "state": decision.state, "status": decision.status,
@@ -359,6 +393,7 @@ def record_tick(recorder, decision, snapshot, frame, engine, counters, *, now_ns
         "xr": None if frame is None else {"timestamp_ns": frame.timestamp_ns, "pose_xyzw": frame.right_pose,
                                            "grip": frame.right_grip, "trigger": frame.right_trigger,
                                            "a": frame.right_a, "b": frame.right_b},
+        "xr_timing": None if frame is None else xr_timing(frame),
         "requested_pose": None if decision.requested is None else decision.requested.as_dict(),
         "bounded_requested_pose": None if plan is None or getattr(plan, "bounded_requested_pose", None) is None else plan.bounded_requested_pose.as_dict(),
         "intent_limits": [] if plan is None else list(getattr(plan, "intent_limits", ())),
@@ -444,6 +479,7 @@ def run_live(config, *, enable_motion=False, seconds=None):
     source = XrSource()
     recorder = None
     gripper_worker = None
+    gripper_worker_started = False
     # Every live arm path uses the same feedback stop/rearm contract. A legacy
     # verify_grip_stop=false flag cannot silently bypass the backend stop latch.
     stop_monitor = StopMonitor(timeout_s=stop_timeout_s) if enable_motion and arm_enabled else None
@@ -483,7 +519,7 @@ def run_live(config, *, enable_motion=False, seconds=None):
         if speedup is not None:
             planner = speedup
         if fine_enabled:
-            from .mode_control import ModeControlEngine
+            from .mode_control import ModeControlEngine, refreshed_motion_controls
             engine = ModeControlEngine(config, planner, robot.fk, work_frame=work)
         else:
             engine = ControlEngine(config, planner)
@@ -497,13 +533,28 @@ def run_live(config, *, enable_motion=False, seconds=None):
                                     "motion_budget_s": budget.seconds if enable_motion else None,
                                     "motion_budget_unlimited": bool(enable_motion and unlimited_budget),
                                     "joint_limit_margin_deg": joint_limit_margin_deg}, config["recording"]["camera"],
-                                   episode_config=config["recording"].get("episodes"))
+                                   episode_config=config["recording"].get("episodes"),
+                                   telemetry_config=config["recording"].get("telemetry"))
         recorder.start_camera()
         if enable_motion and config["control"]["gripper_enabled"]:
-            gripper_worker = GripperWorker(config["robot"], motion_enabled=True)
+            gripper_config = dict(config["robot"])
+            if config['control'].get('gripper_startup_in_teleop', False):
+                gripper_config['gripper_cold_start'] = True
+            gripper_worker = GripperWorker(gripper_config, motion_enabled=True)
             gripper_metadata = gripper_worker.start()
+            gripper_worker_started = True
             recorder.event({"event": "gripper_worker_ready", "metadata": gripper_metadata})
         source.connect()
+        if (enable_motion and gripper_worker is not None
+                and config['control'].get('gripper_startup_in_teleop', False)):
+            from .gripper_startup import wait_for_teleop_gripper
+            wait_for_teleop_gripper(gripper_worker, gripper_metadata, source, recorder, counters,
+                                   config, seconds=seconds)
+            # Preparation may take as long as the operator needs. Start live
+            # control from new feedback and require fresh released controls.
+            snapshot = read_control_snapshot(robot, use_fk=True)
+            planner.reset(snapshot.pose, snapshot.joint_deg)
+            engine.invalidate('gripper_startup_complete')
         print(f"记录目录：{recorder.path}")
         print("模式：真实运动" if enable_motion else "模式：只读干运行，arm_tx=0 / gripper_tx=0")
         started = last_print = time.monotonic()
@@ -532,9 +583,11 @@ def run_live(config, *, enable_motion=False, seconds=None):
 
         while seconds is None or time.monotonic() - started < seconds:
             tick_start = time.monotonic()
+            timing = {"loop_started_ns": time.monotonic_ns()}
             if gripper_worker is not None:
                 collect_gripper_events(gripper_worker, counters, recorder)
             frame = None
+            input_read_ns = None
             budget.expire(engine, time.monotonic_ns())
             early_events = []
             if budget.stop_pending:
@@ -548,6 +601,8 @@ def run_live(config, *, enable_motion=False, seconds=None):
                 early_events = early_hold.events
             if recorder.camera_error:
                 raise RuntimeError(recorder.camera_error)
+            if recorder.telemetry_error:
+                raise RuntimeError("遥操作状态记录失败：" + recorder.telemetry_error)
             if config["recording"]["camera"]["enabled"]:
                 image = recorder.latest_frame
                 camera_age_ns = time.monotonic_ns() - (camera_started_ns if image is None else image["timestamp_ns"])
@@ -591,19 +646,36 @@ def run_live(config, *, enable_motion=False, seconds=None):
                 if time.monotonic_ns() - input_read_ns > engine.timeout_ns:
                     decision = engine.invalidate("robot_read_exceeded_xr_deadline")
                 else:
-                    if fine_enabled:
-                        engine.set_stop_blocked(budget.exhausted or (stop_gate is not None and stop_gate.blocked))
-                    control_frame = _released_frame(frame) if budget.exhausted else (
-                        _stop_wait_frame(frame) if speedup is not None and speedup.must_release_grip else (
-                        _stop_wait_frame(frame) if stop_gate is not None and stop_gate.blocked
-                        and not engine.hold_latched and not fine_enabled else frame))
-                    decision = engine.tick(control_frame, snapshot, input_read_ns)
-                    ever_ready |= engine.inputs_armed
-                    if early_grip_stop and decision.status == 'grip_released':
-                        decision.request_stop = False
-                    if stop_monitor is not None and stop_monitor.pending and not budget.exhausted:
-                        decision.status = 'awaiting_stop_confirmation'
-                if stop_gate is not None:
+                    refresh = getattr(source, "refresh", None)
+                    if (config["control"].get("refresh_input_after_feedback", False)
+                            and refresh is not None and not early_grip_stop
+                            and engine.can_refresh_input(frame)):
+                        refresh_started_ns = time.monotonic_ns()
+                        try:
+                            frame = refresh(frame, grip_threshold=config["control"]["grip_threshold"])
+                            if fine_enabled:
+                                engine.set_motion_controls(refreshed_motion_controls(
+                                    engine.motion_controls, source.read_motion_controls()))
+                            input_read_ns = time.monotonic_ns()
+                            if input_read_ns - refresh_started_ns > engine.timeout_ns:
+                                raise InputUnavailable("input refresh exceeded deadline")
+                        except InputUnavailable as exc:
+                            frame = None
+                            decision = engine.invalidate(f"input_unavailable: {exc}")
+                    if frame is not None:
+                        if fine_enabled:
+                            engine.set_stop_blocked(budget.exhausted or (stop_gate is not None and stop_gate.blocked))
+                        control_frame = _released_frame(frame) if budget.exhausted else (
+                            _stop_wait_frame(frame) if speedup is not None and speedup.must_release_grip else (
+                            _stop_wait_frame(frame) if stop_gate is not None and stop_gate.blocked
+                            and not engine.hold_latched and not fine_enabled else frame))
+                        decision = engine.tick(control_frame, snapshot, input_read_ns)
+                        ever_ready |= engine.inputs_armed
+                        if early_grip_stop and decision.status == 'grip_released':
+                            decision.request_stop = False
+                        if stop_monitor is not None and stop_monitor.pending and not budget.exhausted:
+                            decision.status = 'awaiting_stop_confirmation'
+                if stop_gate is not None and frame is not None:
                     confirmation = stop_gate.observe_real_frame(frame, input_read_ns,
                         valid=(engine.inputs_armed and not budget.exhausted
                                and engine.fresh_for_command(time.monotonic_ns())),
@@ -626,11 +698,13 @@ def run_live(config, *, enable_motion=False, seconds=None):
                           and not budget.exhausted and not engine.hold_latched):
                         decision.status = ('fine_center_sticks' if stop_gate.rearm_source == 'fine_neutral'
                                            else 'release_grip_after_stop')
-                if (speedup is not None and not budget.exhausted
+                if (speedup is not None and frame is not None and not budget.exhausted
                         and (stop_gate is None or not stop_gate.blocked)):
                     for event in speedup.observe_grip(frame.right_grip < config['control']['grip_threshold']):
                         recorder.event(event)
             budget.start(decision, time.monotonic_ns())
+            timing["input_read_completed_ns"] = input_read_ns if frame is not None else None
+            timing["decision_finished_ns"] = time.monotonic_ns()
             budget.expire(engine, time.monotonic_ns())
             if budget.exhausted:
                 decision = budget.hold(engine, early_events + decision.events)
@@ -657,6 +731,7 @@ def run_live(config, *, enable_motion=False, seconds=None):
                 return engine.fresh_for_command(now_ns)
 
             try:
+                timing["dispatch_started_ns"] = time.monotonic_ns()
                 if gripper_worker is not None and decision.gripper_position is not None:
                     # This is a discrete A/B edge already accepted from a fresh
                     # XR sample. Let it wait for an in-flight gripper SDK call;
@@ -681,6 +756,7 @@ def run_live(config, *, enable_motion=False, seconds=None):
                 dispatch(decision, robot, config["control"]["backend"], enable_motion, counters,
                          gripper_worker=gripper_worker, stop_monitor=stop_monitor, stop_gate=stop_gate, recorder=recorder,
                          stop_joint_deg=snapshot.joint_deg)
+            timing["dispatch_finished_ns"] = time.monotonic_ns()
             if budget.exhausted and decision.request_stop:
                 budget.stopped()
             if gripper_worker is not None:
@@ -693,7 +769,7 @@ def run_live(config, *, enable_motion=False, seconds=None):
                     left_controls = {"valid": False, "error": str(exc), "pc_read_ns": time.monotonic_ns()}
             record_tick(recorder, decision, snapshot, frame, engine, counters,
                         now_ns=time.monotonic_ns(), mode="motion" if enable_motion else "dry_run",
-                        left_controls=left_controls, robot=robot)
+                        left_controls=left_controls, robot=robot, timing=timing)
             print_episode_status(recorder)
             intent_limits = () if decision.plan is None else getattr(decision.plan, "intent_limits", ())
             display = (decision.state, decision.status, tuple(intent_limits))
@@ -723,7 +799,7 @@ def run_live(config, *, enable_motion=False, seconds=None):
     finally:
         # Invalidate queued work before the arm stop; an in-flight SDK call may
         # finish, then the child holds feedback position before disconnecting.
-        if gripper_worker is not None:
+        if gripper_worker is not None and gripper_worker_started:
             try:
                 gripper_worker.cancel_pending(hold=True)
             except Exception as exc:
@@ -809,7 +885,10 @@ def run_live(config, *, enable_motion=False, seconds=None):
                             'requested_monotonic_ns': stop_gate.requested_ns})
         if gripper_worker is not None:
             try:
-                events = gripper_worker.close(hold=True)
+                # start() already closes a failed worker. Before readiness no
+                # jaw request can have been admitted; close without a hold and
+                # do not cancel a worker that was never available to runtime.
+                events = gripper_worker.close(hold=gripper_worker_started)
                 collect_gripper_events(gripper_worker, counters, recorder, events=events)
             except Exception as exc:
                 failure = f"{failure or ''}; gripper close failed: {exc}"
@@ -841,8 +920,8 @@ def run_live(config, *, enable_motion=False, seconds=None):
         if recorder is not None:
             recorder.close(result=result, error=failure, motion_budget_exhausted=budget.exhausted,
                            motion_budget_deadline_ns=budget.deadline_ns, one_shot=one_shot_summary, **counters)
-            if recorder.camera_error and not failure:
-                failure = recorder.camera_error
+            if (recorder.camera_error or recorder.telemetry_error) and not failure:
+                failure = recorder.camera_error or recorder.telemetry_error
                 result = "recording_fault"
         if recorder is not None:
             print(f"已结束并保存：{recorder.path}；结果={result}；{counters}", flush=True)

@@ -20,11 +20,13 @@ CONFIGS = {
 }
 DOC_PAIRS = {
     'README.md': 'README-ZH.md',
+    'CHANGELOG.md': 'CHANGELOG-ZH.md',
     'docs/ENVIRONMENT.md': 'docs/ENVIRONMENT-ZH.md',
     'docs/VALIDATION.md': 'docs/VALIDATION-ZH.md',
     'THIRD_PARTY_NOTICES.md': 'THIRD_PARTY_NOTICES-ZH.md',
 }
 FILES = {
+    'CHANGELOG.md',
     '.env.example', '.gitattributes', '.gitignore', 'README.md', 'THIRD_PARTY_NOTICES.md',
     'requirements.txt', 'teleop.sh', 'full_test.sh', 'gripper_ab.sh', 'record_d435.sh',
     'run_in_env.sh', 'docs/ENVIRONMENT.md', 'docs/VALIDATION.md',

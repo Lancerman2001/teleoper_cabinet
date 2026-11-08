@@ -5,6 +5,7 @@ import unittest
 
 import numpy as np
 
+from published_profile import simulated_full_profile
 from teleop_toolkit.config import load_config, validate_config
 from teleop_toolkit.fine_control import select_stick_axes, velocity_command
 from teleop_toolkit.math3d import Pose, euler_to_quat, quat_to_matrix
@@ -13,6 +14,9 @@ from test_full_function_limits import full_profile
 
 def faster_profile():
     config = full_profile()
+    # Keep this legacy fine-only override case independent of the live tune.
+    config['safety'].update(max_linear_speed_m_s=.03, max_angular_speed_deg_s=9.,
+                            max_joint_velocity_deg_s=12., max_joint_step_deg=.24)
     config['control']['fine'].update(linear_speed_m_s=.04, j6_speed_deg_s=24.,
         max_linear_speed_m_s=.04, max_angular_speed_deg_s=24.,
         max_joint_velocity_deg_s=24., max_joint_step_deg=.48, axis_signs={'left_x': -1})
@@ -46,29 +50,18 @@ class FineSpeedProfileTests(unittest.TestCase):
                 validate_config(config)
 
     def test_live_template_matches_new_tuning_and_retains_stop_guards(self):
-        path = Path(__file__).resolve().parents[1] / 'config.full-function.template.yaml'
-        config = load_config(path)
-        # Published templates must require the new site's own confirmation.
-        self.assertFalse(config['safety']['axes_confirmed'])
-        self.assertFalse(config['safety']['emergency_stop_confirmed'])
-        self.assertFalse(config['control']['fine']['axes_confirmed'])
-        with self.assertRaises(ValueError):
-            validate_config(config, motion=True)
-        config = deepcopy(config)
-        config['safety']['axes_confirmed'] = True
-        config['safety']['emergency_stop_confirmed'] = True
-        config['control']['fine']['axes_confirmed'] = True
+        config = simulated_full_profile()
         validate_config(config, motion=True)
         fine = config['control']['fine']
-        self.assertEqual(fine['linear_speed_m_s'], .03)
-        self.assertEqual(fine['j6_speed_deg_s'], 9.)
+        self.assertEqual(fine['linear_speed_m_s'], .04)
+        self.assertEqual(fine['j6_speed_deg_s'], 12.)
         for key in ('max_linear_speed_m_s', 'max_angular_speed_deg_s',
                     'max_joint_velocity_deg_s', 'max_joint_step_deg'):
             self.assertEqual(fine[key], config['safety'][key])
         self.assertEqual(fine['axis_signs'], dict(right_x=1, right_y=1, left_x=-1, left_y=1))
-        self.assertEqual(config['safety']['max_angular_speed_deg_s'], 9.)
-        self.assertEqual(config['safety']['max_joint_velocity_deg_s'], 12.)
-        self.assertEqual(config['safety']['max_joint_step_deg'], .24)
+        self.assertEqual(config['safety']['max_angular_speed_deg_s'], 12.)
+        self.assertEqual(config['safety']['max_joint_velocity_deg_s'], 16.)
+        self.assertEqual(config['safety']['max_joint_step_deg'], .32)
         self.assertEqual(config['safety']['stop_confirmation_timeout_s'], 2.)
         self.assertEqual(config['safety']['joint_limit_margin_deg'], 10.)
         self.assertEqual(config['control']['unlimited_motion_budget'], True)

@@ -24,7 +24,14 @@ def _checked(result, name):
 
 def _usable_state(state):
     if not isinstance(state, dict) or state.get("enable_state") != 1 or state.get("status") != 1 or state.get("error") != 0:
-        raise RuntimeError(f"Gripper is not enabled/online/error-free: {state!r}")
+        message = f"Gripper is not enabled/online/error-free: {state!r}"
+        if (isinstance(state, dict)
+                and all(type(state.get(key)) is int and state[key] == 0
+                        for key in _COLD_STATE_FIELDS)):
+            message += ("；夹爪返回全零状态，尚未确认初始化/在线。"
+                        "先运行 ./gripper_ab.sh --enable-motion，输入 OK，按提示用 A 恢复供电/初始化；"
+                        "显示“夹爪已就绪”后 Ctrl+C，再运行 ./full_test.sh。")
+        raise RuntimeError(message)
     return state
 
 
@@ -264,10 +271,12 @@ def _worker_main(config, commands, results, epoch, hold_id, closing, driver_fact
         started = time.monotonic_ns()
         emit("gripper_started", request_id=request_id, kind="hold", position=position,
              started_ns=started, reason=reason)
+        command_started = time.monotonic_ns()
         driver.set_position(position)
         finished = time.monotonic_ns()
         emit("gripper_completed", request_id=request_id, kind="hold", position=position,
              started_ns=started, finished_ns=finished, elapsed_ms=(finished-started)/1e6,
+             command_started_ns=command_started, command_finished_ns=finished,
              sdk_return_code=0, reason=reason)
         commanded = False
 
@@ -329,10 +338,12 @@ def _worker_main(config, commands, results, epoch, hold_id, closing, driver_fact
             emit("gripper_started", request_id=request["request_id"], kind="move", position=request["position"], started_ns=started)
             commanded = True
             hold_attempted = False
+            command_started = time.monotonic_ns()
             driver.set_position(request["position"])
             finished = time.monotonic_ns()
             emit("gripper_completed", request_id=request["request_id"], kind="move", position=request["position"],
-                 started_ns=started, finished_ns=finished, elapsed_ms=(finished-started)/1e6, sdk_return_code=0)
+                 started_ns=started, finished_ns=finished, elapsed_ms=(finished-started)/1e6,
+                 command_started_ns=command_started, command_finished_ns=finished, sdk_return_code=0)
             emit_state()
             active = None
     except BaseException as exc:

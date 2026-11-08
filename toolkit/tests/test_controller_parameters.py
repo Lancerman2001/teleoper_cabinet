@@ -1,4 +1,4 @@
-"""Synthetic custom-DH algorithm checks; no recorded calibration or device IO."""
+"""Native manufacturer algorithm regressions; no RoboticArm or XR connection."""
 import json
 from pathlib import Path
 import unittest
@@ -25,18 +25,18 @@ class ControllerParameterTests(unittest.TestCase):
         algo.rm_algo_set_redundant_parameter_traversal_mode(False)
         return algo
 
-    def test_custom_dh_matches_independent_matrix_fk_in_two_postures(self):
+    def test_controller_dh_reproduces_saved_tcp_in_two_postures(self):
         algo = self.algorithm()
         for sample in self.fixture["samples"]:
             with self.subTest(sample=sample["source"]):
                 predicted = pose_from_controller(algo.rm_algo_forward_kinematics(sample["joint_deg"], flag=0))
-                reference = pose_from_controller(sample["tcp_pose"])
-                # Fixture poses use an independent modified-DH matrix product,
-                # not values returned by the SDK under test or a real robot.
-                self.assertLess(np.linalg.norm(predicted.position - reference.position), .00001)
-                self.assertLess(np.rad2deg(angle_between(predicted.quaternion, reference.quaternion)), .01)
+                measured = pose_from_controller(sample["tcp_pose"])
+                # Feedback Euler values are rounded; this tests the recorded
+                # representations, not physical metrology accuracy.
+                self.assertLess(np.linalg.norm(predicted.position - measured.position), .0001)
+                self.assertLess(np.rad2deg(angle_between(predicted.quaternion, measured.quaternion)), .15)
 
-    def test_factory_defaults_do_not_replace_explicit_custom_dh(self):
+    def test_factory_defaults_are_not_a_substitute_for_this_controller_dh(self):
         sample = self.fixture["samples"][0]
         predicted = pose_from_controller(self.algorithm(factory=True).rm_algo_forward_kinematics(sample["joint_deg"], flag=0))
         measured = pose_from_controller(sample["tcp_pose"])

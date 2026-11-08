@@ -75,8 +75,12 @@ def main(argv=None):
             config = load_config(profile)
             print(f'本次全功能单次配置：{profile}', flush=True)
             print(f'速度及角速度配置模板：{Path(args.template).expanduser().resolve()}', flush=True)
-            print('机械臂、夹爪A/B、拨杆精调和左手分段录像均启用；录像初始模式='
+            print('机械臂、夹爪A/B、拨杆精调和左手分段录像均启用；录像初始待机模式='
                   + config['recording']['episodes'].get('mode', 'rgb'), flush=True)
+            hold_s = config['recording']['episodes'].get('start_hold_ms', 1000) / 1000
+            print(f'采集需手动开始：左Grip长按{hold_s:g}秒后松开；左Trigger结束保存，左X待机切换模式。', flush=True)
+            if config['control'].get('gripper_startup_in_teleop', False):
+                print('夹爪准备已整合：已就绪直接进入；未初始化时在本程序按A处理，准备期间不开放机械臂运动。', flush=True)
             if config['control'].get('unlimited_motion_budget', False):
                 print('本轮运动总时长不限，结束时松开Grip并等停稳后按Ctrl+C；输入失效、限位和停稳保护继续生效。', flush=True)
             else:

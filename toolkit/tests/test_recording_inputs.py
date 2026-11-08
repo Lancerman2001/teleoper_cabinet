@@ -63,6 +63,7 @@ class LeftRecordingInputTests(unittest.TestCase):
         with patch("teleop_toolkit.hardware.time.monotonic_ns", return_value=999):
             controls = source.read_left_controls()
         self.assertEqual(controls, {"timestamp_ns": 123_456_789, "pc_read_ns": 999,
+                                   "pc_read_started_ns": 999, "pc_read_finished_ns": 999,
                                    "stream_timestamp_ns": 123_456_789, "stream_pc_read_ns": 999,
                                    "valid": True, "grip": .8, "trigger": .6,
                                    "x": True, "y": False})

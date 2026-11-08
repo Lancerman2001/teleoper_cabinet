@@ -32,6 +32,8 @@ class ControlEngine:
             scale=control["scale_factor"],
             rotation_deadband_deg=control["rotation_deadband_deg"],
             rotation_alpha=control["rotation_alpha"],
+            rotation_filter=control.get("rotation_filter"),
+            rate_hz=control["rate_hz"],
         )
         self.state = "WAIT_TRACKING"
         self.inputs_armed = False
@@ -61,6 +63,19 @@ class ControlEngine:
 
     def fresh_for_command(self, now_ns):
         return self.last_change_ns is not None and 0 <= now_ns - self.last_change_ns <= self.timeout_ns
+
+    def can_refresh_input(self, frame):
+        """Never hide a reset or discontinuity already observed before IO."""
+        if self.last_stamp is not None and frame.timestamp_ns < self.last_stamp:
+            return False
+        if self.last_pose is None or getattr(self, 'control_mode', 'coarse') == 'fine':
+            return True
+        current = pose_from_xr(frame.right_pose)
+        safety = self.config['safety']
+        return (np.linalg.norm(current.position - self.last_pose.position)
+                <= safety['xr_jump_position_m']
+                and np.rad2deg(angle_between(current.quaternion, self.last_pose.quaternion))
+                <= safety['xr_jump_angle_deg'])
 
     def _gripper_request(self, decision, frame, now_ns, *, a_edge, b_edge, was_latched):
         """Apply independent A/B edges to every ready path, including alignment."""
@@ -183,7 +198,8 @@ class ControlEngine:
         elif not self.mapper.calibrated:
             decision.state, decision.status = "WAIT_ALIGNMENT", "release_grip_then_press_trigger"
         else:
-            target = self.mapper.update(raw, True, snapshot.pose)
+            target = self.mapper.update(raw, True, snapshot.pose,
+                                        sample_timestamp_ns=stamp)
             decision.requested = target
             if not was_active:
                 self.planner.reset(snapshot.pose, snapshot.joint_deg)

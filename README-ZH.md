@@ -6,6 +6,17 @@
 
 本项目为六轴 RealMan 机械臂提供相对笛卡尔遥操作、可选的摇杆精调、独立夹爪指令，以及单台 RealSense D435/D435i 的本地记录。右手柄控制机器人；左手柄选择控制模式，并将 RGB、深度或双流图像与实测关节状态一同记录。
 
+## 版本与下载
+
+**当前版本：[v1.0.1](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.1)**。仓库的 [Latest 发布页](https://github.com/Lancerman2001/teleoper_cabinet/releases/latest) 指向当前正式版本。下载需要拥有这个私有仓库的访问权限。
+
+| 版本 | 下载 | 更新内容 |
+|---|---|---|
+| **v1.0.1 — Latest** | [源码 ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.1/teleoper_cabinet-1.0.1.zip) | 跟随响应优化、时间戳对齐、主动确认开始录制、夹爪准备整合 |
+| v1.0.0 | [原版源码 ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.0/teleoper_cabinet-1.0.0.zip) · [发布页](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.0) | 保留原有提交对应的已发布基线 |
+
+详细更新及验证范围见 [CHANGELOG-ZH.md](CHANGELOG-ZH.md)。版本标签固定对应源码快照；main 分支后续可能继续变化。
+
 ## 环境要求与安装
 
 支持的部署目标为 **Ubuntu 22.04、Linux x86_64 和 CPython 3.10**。原生 SDK 必须与 Python ABI 和操作系统匹配。外部 PC Service 和头显应用需要单独安装。
@@ -115,9 +126,9 @@ cp toolkit/config.recording-d435.yaml toolkit/config.recording-d435.local.yaml
 
 ### 2. 按需初始化夹爪
 
-断电重启后，在进行全功能遥操作之前，先使用仅夹爪流程：
+全功能模板启用了 `control.gripper_startup_in_teleop`，可以在同一次遥操作、同一个 VR 连接内完成夹爪准备。反馈已就绪时自动通过；否则按提示重新按 A。若第一次 A 仅恢复 12 V，需要松开后再次按 A 才会初始化／打开。就绪前 B 无效，此阶段不发送机械臂目标，也不会在没有 A 按键操作时自动供电或驱动夹爪。
 
-使用已被 Git 忽略的本地夹爪配置，填写控制器地址，并在完成物理检查后设置急停确认。保持 `control.arm_enabled: false`，清空夹爪开合区域；不要在受 Git 跟踪的模板中保存现场设置。
+独立的仅夹爪入口仍可用于排查。编辑其被 Git 忽略的本地配置，填写控制器地址，并在实体检查完成后确认急停。保留 `control.arm_enabled: false`，确保夹爪行程范围无障碍。
 
 ```bash
 ./gripper_ab.sh --config "$PWD/toolkit/config.gripper-startup-ab.local.yaml" --enable-motion
@@ -164,7 +175,7 @@ cp toolkit/config.recording-d435.yaml toolkit/config.recording-d435.local.yaml
 | 精调时右杆上／下 | 当前 Arm_Tip +Z / -Z |
 | 精调时左杆左／右 | 按模板中的符号约定，对应当前 Arm_Tip -Y / +Y；需要现场核对 |
 | 精调时左杆上／下 | World +Z / -Z，转换到当前工作坐标系 |
-| 左 Grip | 记录空闲时开始一个分段 |
+| 左 Grip | 空闲时持续长按 1 秒，保持输入新鲜，再松开全部左手控制键开始分段 |
 | 左 Trigger | 结束并保存当前分段 |
 | 左 X | 空闲时循环切换 RGB -> 深度 -> RGB＋深度 -> RGB |
 
@@ -178,10 +189,10 @@ cp toolkit/config.recording-d435.yaml toolkit/config.recording-d435.local.yaml
 
 | 限制 | 粗定位 | 精调 |
 |---|---:|---:|
-| 笛卡尔平移 | 30 mm/s | 30 mm/s |
-| 笛卡尔姿态／J6请求 | 9 deg/s | 9 deg/s |
-| 每个关节 | 12 deg/s | 12 deg/s |
-| 50 Hz下的关节单步 | 0.24 deg | 0.24 deg |
+| 笛卡尔平移 | 40 mm/s | 40 mm/s |
+| 笛卡尔姿态／J6请求 | 12 deg/s | 12 deg/s |
+| 每个关节 | 16 deg/s | 16 deg/s |
+| 50 Hz下的关节单步 | 0.32 deg | 0.32 deg |
 
 粗定位限制在 `safety` 中配置；精调请求和可选覆盖参数位于 `control.fine`。精调采用 0.15 死区和二次响应曲线，指令前导限制为 2 mm / 2 deg。摇杆小幅偏转、IK 回溯或反馈约束都可能使实际速度降低。这些是软件指令限制，不是厂家设计上限，也不是经过认证的实体瞬时速度限制。
 
@@ -190,6 +201,8 @@ cp toolkit/config.recording-d435.yaml toolkit/config.recording-d435.local.yaml
 全功能配置不限制总运行时长。调整该预算不会关闭跟踪、关节限位、输入或停止检查。非单次／通用配置有自己的时长预算。本软件不实现障碍物避让，也不保证停止后零超调。
 
 ## 相机与机器人状态记录
+
+程序启动后录制处于待机。启动程序、短按左 Grip，或长按后没有完成最终松开，都不会开始正式分段。断线、无效／过期输入或冲突的左手按键会取消待确认手势。左 Trigger 立即结束当前分段。运行诊断日志与手动触发的图像分段分别保存。
 
 单台 D435/D435i 可以记录 `rgb`、`depth` 或 `rgbd`。每次能够检测到的新 VR 输入连接都默认恢复 RGB；正常结束分段后保留所选模式。空闲时，每次新鲜的 X 按下事件切换一次模式。启动、记录或保存期间会锁定模式选择。输入不连续可能使分段以不完整状态结束。对于时间戳连续、持续时间极短的重连，SDK 缓存流可能无法将其区分出来。
 
@@ -203,6 +216,19 @@ RGB 保存为 JPEG；原始 Z16 深度保存为无损16位 PNG，元数据中包
 每个分段包含 `episode.json`、`events.jsonl`、`states.jsonl`、`frames.jsonl`，以及所选图像流的目录。机器人记录包含六个关节的实测角度、相邻实测增量、相对首个有效状态的增量，以及可用的指令增量。无效间隔会重置相邻增量的基准，并显式保留这一情况，不会虚构连续性。
 
 机械臂读取时间区间与相机设备／接收时间戳，通过计算机单调时钟和有界状态配对建立关联。这是估计关系，不是硬件同步，也不是已知的曝光时间标定。相机内参和出厂深度到RGB外参，不能替代相机到机械臂的手眼标定。当前实现是本地单相机记录；多相机采集、ZED 支持和实时网络视频分发不在本次发布范围内。
+
+## 面向训练数据的时间戳对齐
+
+以计算机单调时钟作为统一的软件时间基准。记录保留相机设备时间戳及其映射值、机械臂查询起止时间和中点估计、VR 源时间戳、SDK 指令调用区间，以及日志可用／写入时间，以区分传感器／控制事件的估计发生时间与数据写入时间。机械臂状态包含可用的实测 TCP 位姿；不会自动将角速度或手柄位姿导出为训练动作标签。
+
+```bash
+# Offline alignment of an existing episode; no device IO.
+./teleop.sh align-episode /path/to/episode --fps 30
+```
+
+离线处理保留原始文件，在新输出目录生成 `alignment.jsonl`、`training_index.jsonl`、`time_quality.json` 和 `calibration_template.json`。30 Hz 训练索引采用因果上已可用的图像、有界的实测关节状态插值，以及此前的指令信息。关节插值要求前后有效样本间隔不超过 50 ms；时钟重置、无效记录和长间断会被拒绝，不会跨越补齐。
+
+这是软件对齐，不能证明曝光时刻已经硬件同步。没有通过 `--calibration` 提供实测时间标定时，质量报告不会把分段认定为可用于训练。ACT／pi0 数据集转换、任务／成功标签和手眼标定仍需另行完成。
 
 ## 仓库结构与私有数据
 

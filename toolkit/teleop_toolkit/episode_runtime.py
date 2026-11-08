@@ -10,6 +10,7 @@ import time
 from .config import validate_config
 from .recording import SessionRecorder
 from .runtime import print_episode_status, snapshot_recording_timestamp
+from .timebase import xr_timing
 
 
 def run_record_only(config, *, seconds=None):
@@ -32,7 +33,8 @@ def run_record_only(config, *, seconds=None):
              "capture_mode": "read_only_observation", "actuator_calls": 0},
             config["recording"]["camera"], episode_config=config["recording"]["episodes"])
         print(f"记录目录：{recorder.path}", flush=True)
-        print("单D435分段采集：左Grip开始，左Trigger结束保存，左X待机切换RGB/深度/双流。", flush=True)
+        hold_s = config["recording"]["episodes"].get("start_hold_ms", 1000) / 1000
+        print(f"单D435分段采集：初始待机，左Grip长按{hold_s:g}秒后松开才开始；左Trigger结束保存，左X待机切换RGB/深度/双流。", flush=True)
         print("机械臂与夹爪仅读取反馈；右手控制键在此入口不执行动作。先松开左手按键。", flush=True)
         started = time.monotonic()
         while seconds is None or time.monotonic() - started < seconds:
@@ -61,6 +63,7 @@ def run_record_only(config, *, seconds=None):
                 "xr": None if frame is None else {"timestamp_ns": frame.timestamp_ns,
                     "pose_xyzw": frame.right_pose, "grip": frame.right_grip,
                     "trigger": frame.right_trigger, "a": frame.right_a, "b": frame.right_b},
+                "xr_timing": None if frame is None else xr_timing(frame),
                 "mode": "read_only_observation", "simulation": False,
                 "teleop_command_authorized": False,
                 "arm_tx": 0, "gripper_tx": 0, "stop_tx": 0,

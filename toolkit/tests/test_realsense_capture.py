@@ -450,10 +450,12 @@ class CaptureTests(unittest.TestCase):
     def test_slow_clock_pair_is_not_reported_as_a_valid_mapping(self):
         capture, sdk, _ = self.capture(mode="rgb")
         self.enqueue(sdk, self.clock.frame())
-        with patch("teleop_toolkit.realsense_capture.time.monotonic_ns", side_effect=[self.clock.mono, self.clock.mono + 3_000_000]):
+        with patch("teleop_toolkit.realsense_capture.time.monotonic_ns",
+                   side_effect=[self.clock.mono, self.clock.mono + 3_000_000, self.clock.mono + 4_000_000]):
             result = capture.read()[0]
         self.assertIn("host_clock_pair_too_wide", result.metadata["timestamp_uncertainty_reasons"])
         self.assertEqual(result.timestamp_source, "pc_received_fallback")
+        self.assertEqual(result.metadata["pc_available_ns"], self.clock.mono + 4_000_000)
 
     def test_reused_frames_are_deduplicated_per_stream(self):
         capture, sdk, _ = self.capture()

@@ -40,6 +40,15 @@ class EpisodeIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "OpenCV"):
             validate_config(config)
 
+    def test_recording_hold_configuration_requires_a_deliberate_positive_interval(self):
+        config = load_config()
+        config["recording"]["episodes"] = {"enabled": True, "start_hold_ms": 1000}
+        validate_config(config)
+        for value in (0, 499, 3001, True, "1000", float("nan")):
+            config["recording"]["episodes"]["start_hold_ms"] = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "start_hold_ms"):
+                validate_config(config)
+
     def test_read_only_entry_records_joints_and_left_keys_without_right_pose_or_actuators(self):
         config = load_config()
         config["recording"]["episodes"] = {"enabled": True, "mode": "rgbd"}

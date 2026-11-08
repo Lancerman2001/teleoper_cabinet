@@ -1,6 +1,6 @@
 # Portable example. Copy to an ignored *.local.yaml and review for your site.
 # The controller address is a documentation placeholder; live confirmations are disabled.
-# Live use requires a reviewed local normal-restore profile and fresh operator confirmation.
+# v1.0.1 retains the existing quadratic joystick response and 2 mm / 2 deg lead.
 robot:
   ip: 192.0.2.1
   port: 8080
@@ -13,7 +13,7 @@ control:
   trial_mode: true
   motion_budget_s: null
   rate_hz: 50
-  scale_factor: 1.0
+  scale_factor: 0.8
   grip_threshold: 0.9
   rotation_deadband_deg: 1.0
   rotation_alpha: 0.25
@@ -32,12 +32,12 @@ control:
     axes_confirmed: false
     deadzone: 0.15
     response_exponent: 2.0
-    linear_speed_m_s: 0.03
-    j6_speed_deg_s: 9.0
-    max_linear_speed_m_s: 0.03
-    max_angular_speed_deg_s: 9.0
-    max_joint_velocity_deg_s: 12.0
-    max_joint_step_deg: 0.24
+    linear_speed_m_s: 0.04
+    j6_speed_deg_s: 12.0
+    max_linear_speed_m_s: 0.04
+    max_angular_speed_deg_s: 12.0
+    max_joint_velocity_deg_s: 16.0
+    max_joint_step_deg: 0.32
     max_position_lead_m: 0.002
     max_orientation_lead_deg: 2.0
     axis_signs:
@@ -47,6 +47,12 @@ control:
       left_y: 1
   full_function_trial: true
   unlimited_motion_budget: true
+  rotation_filter:
+    adaptive: true
+    speed_coefficient: 0.1
+    derivative_cutoff_hz: 1.0
+  refresh_input_after_feedback: true
+  gripper_startup_in_teleop: true
 alignment:
   trigger_on: 0.8
   trigger_off: 0.2
@@ -77,10 +83,10 @@ safety:
   startup_timeout_s: 15
   xr_jump_position_m: 0.15
   xr_jump_angle_deg: 60
-  max_linear_speed_m_s: 0.03
-  max_angular_speed_deg_s: 9.0
-  max_joint_velocity_deg_s: 12.0
-  max_joint_step_deg: 0.24
+  max_linear_speed_m_s: 0.04
+  max_angular_speed_deg_s: 12.0
+  max_joint_velocity_deg_s: 16.0
+  max_joint_step_deg: 0.32
   max_joint_tracking_error_deg: 5
   max_position_lead_m: 0.05
   max_orientation_lead_deg: 20
@@ -96,7 +102,7 @@ safety:
       min: null
       max: null
   intent_policy: bounded
-  pose_progress_policy: coupled
+  pose_progress_policy: independent
   command_workspace_margin_m: 0
   stop_confirmation_timeout_s: 2.0
   joint_limit_margin_deg: 10
@@ -119,3 +125,7 @@ recording:
       height: 480
       fps: 30
       serial: null
+    start_hold_ms: 1000
+  telemetry:
+    async: true
+    queue_size: 2048

@@ -20,6 +20,8 @@ import uuid
 
 import numpy as np
 
+from .timebase import CLOCK_DOMAIN, TIME_SCHEMA_VERSION
+
 from .episode_keys import EpisodeKeys
 from .xr_recording_stream import XRRecordingStream
 
@@ -204,6 +206,7 @@ class _EpisodeWriter:
 
     def _line(self, name, row):
         stream = self.files[name]
+        row = dict(row, episode_write_started_ns=time.monotonic_ns())
         stream.write(json.dumps(_plain(row), ensure_ascii=False, allow_nan=False) + "\n")
         stream.flush()
 
@@ -350,6 +353,14 @@ class _EpisodeWriter:
                    shape=list(image.shape), dtype=str(image.dtype),
                    encoding="JPEG/BGR8" if stream == "rgb" else "PNG/uint16/raw_Z16",
                    hardware_synchronized=False)
+        mapping_valid = (frame.metadata or {}).get("timestamp_mapping_valid")
+        row["time_schema_version"] = TIME_SCHEMA_VERSION
+        row["frame_timing"] = dict(clock_domain=CLOCK_DOMAIN,
+            source_timestamp_ms=device_time, source_clock_domain=str(frame.timestamp_domain),
+            sample_timestamp_ns=stamp,
+            available_timestamp_ns=int((frame.metadata or {}).get("pc_available_ns", frame.pc_received_ns)),
+            timestamp_mapping_valid=mapping_valid, timestamp_event="sdk_frame",
+            exposure_time_corrected=False, accuracy_bound_ns=None)
         previous = self.last_frame_times.get(stream)
         row["timestamp_valid"] = stamp is not None and (previous is None or stamp > previous)
         if not row["timestamp_valid"]:
@@ -635,12 +646,15 @@ class EpisodeRecorder:
         self.root = Path(root).expanduser().absolute()
         self.keys = EpisodeKeys(timeout_ms=self.options.get("input_timeout_ms", 250),
                                 press_threshold=self.options.get("press_threshold", .55),
-                                release_threshold=self.options.get("release_threshold", .2))
+                                release_threshold=self.options.get("release_threshold", .2),
+                                start_hold_ms=self.options.get("start_hold_ms", 1000))
         self.xr_stream = XRRecordingStream(timeout_ms=self.options.get("reconnect_timeout_ms", 1000))
         self._pending_rgb_reset = None
         self._active_xr_generation = None
         self._status = dict(state="IDLE", mode=mode, error=None, path=None, counts={},
                             demonstration_valid=True, input_ready=False,
+                            start_confirmation_pending=False, start_release_required=False,
+                            start_hold_ms=self.keys.start_hold_ns/1e6,
                             episode_results=dict(completed=0, incomplete=0, failed=0),
                             recording_failed_ever=False, last_error=None,
                             xr_stream_online=False, xr_connection_generation=0,
@@ -738,6 +752,8 @@ class EpisodeRecorder:
                                     demonstration_valid=False, last_result="incomplete")
                 self._record_result("incomplete", self._status["error"])
         self._status["input_ready"] = self.keys.armed
+        self._status["start_confirmation_pending"] = self.keys.start_pending
+        self._status["start_release_required"] = self.keys.start_release_required
         return events
 
     def request_start(self, *, timestamp_ns=None):

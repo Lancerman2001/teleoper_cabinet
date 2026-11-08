@@ -30,8 +30,9 @@ class StartConfirmationTests(unittest.TestCase):
     def cold_config(self):
         path = Path(__file__).resolve().parents[1] / 'config.gripper-startup-ab.yaml'
         config = load_config(path)
-        # Exercise the explicit OK gate after synthetic site confirmation;
-        # the published template itself keeps this confirmation disabled.
+        # Exercise OK after explicit synthetic site confirmation. The shipped
+        # template itself still rejects motion before the confirmation prompt.
+        self.assertFalse(config['safety']['emergency_stop_confirmed'])
         config['safety']['emergency_stop_confirmed'] = True
         return config
 

@@ -6,7 +6,7 @@ import time
 
 from .config import validate_config
 from .confirmation import require_start_confirmation
-from .gripper_worker import GripperWorker, _SDKDriver
+from .gripper_worker import GripperWorker, _SDKDriver, _cold_status
 from .recording import SessionRecorder
 
 
@@ -127,6 +127,96 @@ def _display(phase):
     return {'POWER_OFF': '末端0V：按A仅恢复12V，之后松开再按A初始化/打开',
             'WAIT_INIT_A': '等待初始化：按A打开并确认在线，B暂不执行',
             'READY': '夹爪已就绪：A打开，B闭合；机械臂始终禁用'}[phase]
+
+
+def wait_for_teleop_gripper(worker, metadata, source, recorder, counters, config, *, seconds=None):
+    """Prepare a peripheral using the existing worker before any arm commands.
+
+    The caller has already obtained the live-run confirmation and connected XR.
+    This phase has no arm backend reference. Power/open writes require a fresh
+    released-then-pressed A; READY returns without any write or extra prompt.
+    The same worker and XR connection continue into the live control loop.
+    """
+    if counters.get('arm_tx', 0) or counters.get('arm_attempts', 0):
+        raise PermissionError('Integrated gripper preparation must precede arm commands')
+    counters.setdefault('gripper_attempts', 0)
+    counters.setdefault('gripper_tx', 0)
+    _cold_status(metadata)
+    controller = ABStartupController(metadata)
+    gate = ABInputGate(config['safety']['xr_timeout_ms'])
+    phase = dict(integrated=True, initial_phase=controller.phase, phase=controller.phase,
+                 result='waiting', arm_commands_enabled=False,
+                 started_monotonic_ns=time.monotonic_ns())
+    recorder.metadata['gripper_startup'] = phase
+    recorder.event(dict(event='gripper_startup_entered', phase=controller.phase,
+                        arm_commands_enabled=False))
+    from .hardware import InputUnavailable
+
+    started = time.monotonic()
+    period = 1 / config['control']['rate_hz']
+    previous_display = None
+    ever_ready = False
+    try:
+        while True:
+            tick = time.monotonic()
+            controller.consume(worker.poll(), counters, recorder)
+            phase.update(phase=controller.phase, tool_voltage_type=controller.voltage)
+            if controller.phase == 'READY' and controller.pending_request is None:
+                checked = _cold_status(dict(state=controller.state, tool_voltage_type=controller.voltage))
+                if checked['bootstrap_phase'] != 'READY':
+                    raise RuntimeError('Gripper READY phase lacks enabled/online/12V evidence')
+                phase.update(result='ready', state=controller.state)
+                print('夹爪已就绪，进入遥操作；请先松开A/B和右Grip，再按提示对齐、接合。', flush=True)
+                return dict(phase)
+            if seconds is not None and tick-started >= seconds:
+                raise TimeoutError('夹爪准备尚未完成，机械臂运动未开始')
+            try:
+                frame = source.read()
+                now_ns = time.monotonic_ns()
+                buttons, status, invalidated = gate.tick(frame, now_ns)
+            except InputUnavailable as exc:
+                invalidated = gate.invalidate()
+                buttons, status = [], f'input_unavailable: {exc}'
+            if invalidated:
+                worker.cancel_pending(hold=True)
+                recorder.event(dict(event='gripper_startup_input_invalidated', reason=status))
+            ever_ready |= gate.armed
+            if not ever_ready and time.monotonic()-started > config['safety']['startup_timeout_s']:
+                raise TimeoutError('等待VR新鲜输入和A/B释放超时，夹爪未初始化，机械臂运动未开始')
+            for button in buttons:
+                action, reason = controller.choose(button)
+                recorder.event(dict(event='gripper_startup_button', button=button, action=action,
+                                    reason=reason, phase=controller.phase, arm_commands_enabled=False))
+                # This phase admits only initialization A. Normal A/B moves
+                # belong to the live loop after readiness and input release.
+                if action != 'bootstrap':
+                    continue
+                deadline = gate.last_change_ns + gate.timeout_ns
+                if time.monotonic_ns() >= deadline:
+                    raise TimeoutError('夹爪初始化按键在发送前已过期')
+                controller.pending_request = worker.submit_bootstrap(deadline_ns=deadline)
+            display = (gate.armed, controller.phase, controller.pending_request is not None)
+            if display != previous_display:
+                if not gate.armed:
+                    message = '请先松开A/B，等待新鲜输入。'
+                elif controller.pending_request is not None:
+                    message = '正在处理初始化，新的按键不排队。'
+                elif controller.phase == 'POWER_OFF':
+                    message = '末端0V：按A仅恢复12V，之后松开再按A初始化/打开。'
+                else:
+                    message = '按A初始化/打开夹爪，B暂不执行。'
+                print('夹爪准备中，机械臂运动未开放；' + message, flush=True)
+                previous_display = display
+            time.sleep(max(0, period-(time.monotonic()-tick)))
+    except KeyboardInterrupt:
+        phase['result'] = 'operator_stop'
+        raise
+    except Exception as exc:
+        phase.update(result='fault', error=f'{type(exc).__name__}: {exc}')
+        raise
+    finally:
+        phase.update(phase=controller.phase, finished_monotonic_ns=time.monotonic_ns())
+        recorder.event(dict(event='gripper_startup_finished', **phase))
 
 
 def run_gripper_startup(config, *, enable_motion=False, seconds=None):

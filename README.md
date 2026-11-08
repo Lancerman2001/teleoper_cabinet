@@ -6,6 +6,17 @@ English is the default documentation language. Simplified Chinese counterparts u
 
 Relative Cartesian teleoperation for a six-axis RealMan arm, optional joystick fine control, independent gripper commands, and local recording from one RealSense D435/D435i. The right controller operates the robot; the left controller selects the control mode and records RGB, depth, or both alongside measured joint states.
 
+## Versions and downloads
+
+**Current release: [v1.0.1](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.1)**. The repository's [Latest release](https://github.com/Lancerman2001/teleoper_cabinet/releases/latest) points to the current published version. Downloads require access to this private repository.
+
+| Version | Download | Changes |
+|---|---|---|
+| **v1.0.1 — Latest** | [Source ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.1/teleoper_cabinet-1.0.1.zip) | Following response, timestamp alignment, deliberate recording start, integrated gripper preparation |
+| v1.0.0 | [Original source ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.0/teleoper_cabinet-1.0.0.zip) · [Release](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.0) | Original published baseline, preserved at its existing commit |
+
+See [CHANGELOG.md](CHANGELOG.md) for changes and validation limits. Release tags are fixed snapshots; the main branch may change later.
+
 ## Requirements and installation
 
 The supported deployment target is **Ubuntu 22.04, Linux x86_64, and CPython 3.10**. Native SDKs must match the Python ABI and operating system. Install the external PC Service and headset application separately.
@@ -115,9 +126,9 @@ The last command connects to real devices. Use `demo`, not `dry-run`, when the h
 
 ### 2. Initialize the gripper if needed
 
-After a power cycle, use the gripper-only procedure before full teleoperation:
+The full-function template enables `control.gripper_startup_in_teleop`. Full teleoperation waits for gripper preparation on the same VR connection: ready feedback passes automatically; otherwise use a fresh A press when prompted. A can restore 12 V only, in which case release and press A again to initialize/open. B remains inactive until ready. No arm targets are sent during this phase, and no power or jaw command is issued without the operator's A press.
 
-Use the ignored local gripper configuration, fill its controller address, and complete its emergency-stop confirmation after the physical check. Keep `control.arm_enabled: false` and the gripper travel area clear; do not edit the tracked template to store site settings.
+The standalone gripper-only procedure remains available for diagnostics. Use its ignored local configuration, fill the controller address, and complete its emergency-stop confirmation after the physical check. Keep `control.arm_enabled: false` and the gripper travel area clear.
 
 ```bash
 ./gripper_ab.sh --config "$PWD/toolkit/config.gripper-startup-ab.local.yaml" --enable-motion
@@ -164,7 +175,7 @@ It uses that local profile's features and budget; it does not automatically enab
 | Right stick up / down, fine mode | Current Arm_Tip +Z / -Z |
 | Left stick left / right, fine mode | Current Arm_Tip -Y / +Y in the supplied sign convention; verify locally |
 | Left stick up / down, fine mode | World +Z / -Z, transformed into the active work frame |
-| Left Grip | Start an episode while recording is idle |
+| Left Grip | While idle, hold for 1 s with fresh input, then release all left controls to start an episode |
 | Left Trigger | Finish and save the current episode |
 | Left X | Cycle RGB -> depth -> RGB+depth -> RGB, while idle |
 
@@ -178,10 +189,10 @@ The full-function template matches the coarse and fine **command speed limits**:
 
 | Limit | Coarse | Fine |
 |---|---:|---:|
-| Cartesian translation | 30 mm/s | 30 mm/s |
-| Cartesian orientation / J6 request | 9 deg/s | 9 deg/s |
-| Each joint | 12 deg/s | 12 deg/s |
-| Joint step at 50 Hz | 0.24 deg | 0.24 deg |
+| Cartesian translation | 40 mm/s | 40 mm/s |
+| Cartesian orientation / J6 request | 12 deg/s | 12 deg/s |
+| Each joint | 16 deg/s | 16 deg/s |
+| Joint step at 50 Hz | 0.32 deg | 0.32 deg |
 
 Configure coarse limits in `safety`; fine requests and optional overrides are under `control.fine`. Fine input uses a 0.15 deadzone and a quadratic response, with 2 mm / 2 deg command lead. A small stick deflection, IK backtracking, or feedback constraints can produce lower actual speed. These are software command limits, not manufacturer maxima or certified physical instantaneous limits.
 
@@ -190,6 +201,8 @@ Input timeout is 200 ms. The full-function trial preserves a 10 deg joint-limit 
 The full-function profile has no total-duration timeout. Changing this budget does not disable tracking, joint-limit, input, or stop checks. The non-one-shot/general profile has its own configured budget. This software does not implement obstacle avoidance or guarantee zero stopping overshoot.
 
 ## Camera and robot-state recording
+
+Recording starts in idle mode. Starting the program, a short left Grip pulse, or holding Grip without the final release does not start an episode. Disconnection, invalid/stale input, or conflicting left controls cancels a pending start gesture. Left Trigger stops an active episode immediately. Session diagnostic logs are separate from manually started image episodes.
 
 One D435/D435i can record `rgb`, `depth`, or `rgbd`. Each observable new VR input connection defaults to RGB; normal episode completion preserves the selected mode. X changes the mode once per fresh press while idle. Startup/recording/saving lock the selection. Input discontinuities can finish an episode as incomplete. Extremely short reconnects with continuous timestamps may not be distinguishable from the SDK's cached stream.
 
@@ -203,6 +216,19 @@ RGB is JPEG; raw Z16 depth is lossless 16-bit PNG with `depth_scale` in the meta
 Each episode contains `episode.json`, `events.jsonl`, `states.jsonl`, `frames.jsonl`, and the selected image folders. Robot records include all six measured joint angles, adjacent measured increments, increments from the first valid state, and available command increments. Invalid gaps reset the adjacent-delta baseline and remain explicit rather than inventing continuity.
 
 Robot read intervals and camera device/receive timestamps are related using the PC monotonic clock and bounded state pairing. This is an estimate, not hardware synchronization or a known exposure-time calibration. Camera intrinsics and factory depth-to-RGB extrinsics do not supply camera-to-robot hand-eye calibration. The implementation is local single-camera recording; multi-camera capture, ZED support, and live network video distribution are outside this release.
+
+## Timestamp alignment for learning data
+
+The host monotonic clock is the common software timebase. Records retain camera device timestamps and their mapped times, robot query start/end and midpoint estimates, VR source timestamps, SDK command-call intervals, and log availability/write times. These fields distinguish the sensor/control event estimate from when a row becomes available on disk. Joint states include measured TCP pose when available; angular velocity and controller-pose action labels are not automatically exported as training targets.
+
+```bash
+# Offline alignment of an existing episode; no device IO.
+./teleop.sh align-episode /path/to/episode --fps 30
+```
+
+Alignment preserves raw files and creates `alignment.jsonl`, `training_index.jsonl`, `time_quality.json`, and `calibration_template.json` in a new output directory. A 30 Hz training index uses causally available images, bounded interpolation of measured joint states, and preceding command information. Joint interpolation requires valid bracketing samples with a gap of at most 50 ms; clock resets, invalid records, and long gaps stay rejected rather than being filled across.
+
+This is software alignment, not exposure-level hardware synchronization. Without measured timestamp calibration supplied with `--calibration`, the quality report does not declare the episode ready for training. ACT/pi0 dataset conversion, task/success labels, and hand-eye calibration remain separate work.
 
 ## Repository layout and private data
 

@@ -10,8 +10,8 @@ class EpisodeKeyTests(unittest.TestCase):
         self.now = 1_000_000_000
         self.sequence = 100
 
-    def sample(self, state="IDLE", **buttons):
-        self.now += 1_000_000
+    def sample(self, state="IDLE", *, elapsed_ms=1, **buttons):
+        self.now += round(elapsed_ms * 1_000_000)
         self.sequence += 1
         row = dict(timestamp_ns=self.sequence, pc_read_ns=self.now, valid=True,
                    grip=0, trigger=0, x=False, y=False)
@@ -21,12 +21,29 @@ class EpisodeKeyTests(unittest.TestCase):
     def kinds(self, rows):
         return [row["kind"] for row in rows]
 
+    def hold_to_ready(self):
+        actions = []
+        for _ in range(51):
+            actions.extend(self.sample(elapsed_ms=20, grip=1))
+        self.assertTrue(self.keys.start_release_required)
+        self.assertNotIn("start", self.kinds(actions))
+        return actions
+
+    def confirm_start(self):
+        self.hold_to_ready()
+        action = self.sample()
+        self.assertEqual(self.kinds(action), ["start"])
+        self.assertEqual(action[0]["confirmation"], "long_hold_then_release")
+        self.assertGreaterEqual(action[0]["hold_duration_ms"], 1000)
+        return action
+
     def test_startup_hold_needs_a_real_release_then_new_edge(self):
         self.assertEqual(self.sample(grip=1), [])
         self.assertEqual(self.sample(grip=1), [])
         self.assertEqual(self.kinds(self.sample()), ["input_ready"])
-        self.assertEqual(self.kinds(self.sample(grip=1)), ["start"])
+        self.assertEqual(self.kinds(self.sample(grip=1)), ["start_hold_started"])
         self.assertEqual(self.sample(grip=1), [])
+        self.confirm_start()
 
     def test_stop_priority_prevents_simultaneous_start(self):
         self.sample()
@@ -61,7 +78,8 @@ class EpisodeKeyTests(unittest.TestCase):
         self.assertEqual(self.keys.update(None, now_ns=self.now)[0]["reason"], "input_timeout")
         self.assertEqual(self.sample(grip=1), [])
         self.sample()
-        self.assertEqual(self.kinds(self.sample(grip=1)), ["start"])
+        self.assertEqual(self.kinds(self.sample(grip=1)), ["start_hold_started"])
+        self.confirm_start()
 
     def test_time_reset_and_invalid_input_require_release(self):
         self.sample()
@@ -69,7 +87,8 @@ class EpisodeKeyTests(unittest.TestCase):
         self.assertEqual(self.sample(grip=1)[0]["reason"], "timestamp_reset_or_old")
         self.assertEqual(self.sample(grip=1), [])
         self.sample()
-        self.assertEqual(self.kinds(self.sample(grip=1)), ["start"])
+        self.assertEqual(self.kinds(self.sample(grip=1)), ["start_hold_started"])
+        self.confirm_start()
         self.assertEqual(self.sample(valid=False)[0]["reason"], "invalid_input")
         self.assertEqual(self.sample(grip=1), [])
 
@@ -83,7 +102,7 @@ class EpisodeKeyTests(unittest.TestCase):
         self.assertFalse(self.keys.armed)
         self.sample(grip=.1)
         self.assertTrue(self.keys.armed)
-        self.assertEqual(self.kinds(self.sample(grip=.9)), ["start"])
+        self.assertEqual(self.kinds(self.sample(grip=.9)), ["start_hold_started"])
         self.assertEqual(self.sample(grip=.5), [])
 
     def test_fresh_stop_survives_timeout_but_start_still_needs_release(self):
@@ -96,7 +115,8 @@ class EpisodeKeyTests(unittest.TestCase):
         self.assertFalse(self.keys.armed)
         self.assertEqual(self.sample("IDLE", grip=1), [])
         self.sample()
-        self.assertEqual(self.kinds(self.sample(grip=1)), ["start"])
+        self.assertEqual(self.kinds(self.sample(grip=1)), ["start_hold_started"])
+        self.confirm_start()
 
     def test_invalid_stale_and_duplicate_stop_are_rejected(self):
         self.sample()
@@ -119,6 +139,86 @@ class EpisodeKeyTests(unittest.TestCase):
         self.assertEqual(self.sample(grip=1, x=1), [])
         self.assertEqual(self.kinds(self.sample()), ["input_ready"])
         self.assertEqual(self.kinds(self.sample(x=1)), ["cycle_mode"])
+
+    def test_short_press_and_late_release_never_start(self):
+        self.sample()
+        actions = self.sample(grip=1)
+        for _ in range(6):
+            actions += self.sample(elapsed_ms=20, grip=1)
+        actions += self.sample()
+        self.assertNotIn("start", self.kinds(actions))
+        self.assertFalse(self.keys.start_pending)
+        self.sample(grip=1)
+        # No intervening pressed samples: elapsed time alone cannot confirm.
+        actions = self.sample(elapsed_ms=1100)
+        self.assertNotIn("start", self.kinds(actions))
+        self.assertFalse(self.keys.start_pending)
+
+    def test_complete_hold_still_waits_for_all_buttons_released(self):
+        self.sample()
+        self.sample(grip=1)
+        self.hold_to_ready()
+        self.assertEqual(self.sample(grip=1), [])
+        self.assertTrue(self.keys.start_pending)
+        actions = self.sample(x=1)
+        self.assertNotIn("start", self.kinds(actions))
+        self.assertNotIn("cycle_mode", self.kinds(actions))
+        self.assertFalse(self.keys.start_pending)
+        self.assertEqual(self.sample(), [])
+
+    def test_duplicate_held_samples_cannot_accumulate_start_confirmation(self):
+        self.sample()
+        self.sample(grip=1)
+        actions = []
+        for _ in range(60):
+            self.now += 20_000_000
+            row = dict(timestamp_ns=self.sequence, pc_read_ns=self.now, valid=True,
+                       grip=1, trigger=0, x=0, y=0)
+            actions += self.keys.update(row, now_ns=self.now)
+        self.assertNotIn("start_hold_ready", self.kinds(actions))
+        self.assertNotIn("start", self.kinds(actions))
+        self.assertFalse(self.keys.start_pending)
+        self.assertFalse(self.keys.armed)
+
+    def test_invalid_input_or_external_reset_cancels_qualified_hold(self):
+        for reset in ("invalid", "connection"):
+            self.sample()
+            self.sample(grip=1)
+            self.hold_to_ready()
+            if reset == "invalid":
+                self.sample(valid=False)
+            else:
+                self.keys.disarm("new_connection", now_ns=self.now)
+            self.assertFalse(self.keys.start_pending)
+            self.assertNotIn("start", self.kinds(self.sample()))
+
+    def test_busy_state_consumes_pending_hold_even_without_input(self):
+        self.sample()
+        self.sample(grip=1)
+        self.hold_to_ready()
+        self.keys.update(None, "SAVING", now_ns=self.now)
+        self.assertFalse(self.keys.start_pending)
+        self.assertNotIn("start", self.kinds(self.sample()))
+
+    def test_invalid_hold_policies_are_rejected(self):
+        for value in (0, 499, 3001, True, "1000", float("nan")):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                EpisodeKeys(start_hold_ms=value)
+
+    def test_synthetic_120ms_left_grip_pulse_never_starts_recording(self):
+        keys = EpisodeKeys()
+        actions = []
+        # Synthetic 50 Hz input: neutral, a 120 ms pulse, then neutral.
+        for i in range(48):
+            stamp = 1_000_000_000 + i * 20_000_000
+            controls = dict(timestamp_ns=stamp, pc_read_ns=stamp, valid=True,
+                            grip=1. if 10 <= i < 16 else 0., trigger=0., x=False, y=False)
+            actions.extend(keys.update(controls, now_ns=stamp))
+        self.assertIn('start_hold_started', self.kinds(actions))
+        self.assertNotIn('start_hold_ready', self.kinds(actions))
+        self.assertNotIn('start', self.kinds(actions))
+        self.assertFalse(keys.start_pending)
+
 
 
 if __name__ == "__main__":

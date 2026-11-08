@@ -76,6 +76,7 @@ recording:
     height: 480
     fps: 15
   episodes:
+    start_hold_ms: 1000
     enabled: true
     input_platform: pico4u
     mode: rgb

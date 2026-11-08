@@ -9,6 +9,17 @@ from .fine_control import FinePlanner, select_stick_axes
 from .math3d import euler_to_quat, quat_to_matrix
 
 
+def refreshed_motion_controls(previous, latest):
+    """Keep an observed Y edge; invalid or regressed optional input wins."""
+    if not previous or not previous.get('valid') or not latest.get('valid'):
+        return latest
+    if latest['timestamp_ns'] < previous['timestamp_ns']:
+        return dict(latest, valid=False, error='motion timestamp regressed during feedback')
+    if latest['left_y'] != previous['left_y']:
+        return previous
+    return latest
+
+
 class ModeControlEngine(ControlEngine):
     handles_stop_gate = True
 

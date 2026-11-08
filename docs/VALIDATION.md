@@ -22,6 +22,14 @@ Synthetic execution validates software behavior. It does not initialize actual c
 
 `demo --dry-run` requires zero actuator transmissions. `demo` without that flag can issue commands only to its simulated backend. In contrast, the `dry-run` command reads real robot/VR devices and is not an offline substitute.
 
+Release check on 2026-11-08: **688 offline tests passed**, with zero failures or errors, using CPython 3.10 and the pinned dependency environment (including OpenCV 4.12.0.88 and RealSense 2.59.1.11053). Dependency consistency, native imports, launcher shell syntax and the publication audit passed. The 240-row dry-run demo issued zero arm, gripper and stop commands. No hardware was connected by these checks.
+
+## v1.0.1 changes and known limits
+
+Additional coverage exercises independent translation/rotation progress, adaptive filtering, fresh-input edge preservation, asynchronous telemetry failures, manual hold-and-release recording admission, integrated gripper preparation, timestamp provenance, bounded interpolation, calibration rejection and causal 30 Hz indices. Synthetic site confirmations exist only in test memory; shipped templates still reject unconfirmed motion.
+
+A previous hardware run hit the 2 s stop-confirmation timeout. The release retains this protection and does not resolve the physical stopping/feedback cause. New recording-admission and integrated-gripper behavior need hardware acceptance. Early camera auto-exposure and trailing frames without bracketing states remain data-quality concerns. No measured timestamp or hand-eye calibration, ACT/pi0 exporter, task label or success annotation is bundled.
+
 ## Site acceptance before enabling motion
 
 A deployer must verify the actual combination of hardware, firmware, native libraries, PC Service, and headset client:
@@ -29,7 +37,7 @@ A deployer must verify the actual combination of hardware, firmware, native libr
 1. Confirm controller address, six-axis model, current work/tool frames, joint limits, tool offset, and physical emergency-stop function.
 2. Read robot feedback without actuation; check timestamps, units, active frames, and FK agreement. Restore communication before proceeding after SDK errors.
 3. Inspect all PICO buttons and stick directions with the arm disconnected from command generation. Check freshness, release detection, neutral ranges, and real reconnect behavior.
-4. Initialize the gripper separately and confirm online, enabled, error-free feedback. The gripper-only entry must keep arm targets and arm-stop calls at zero.
+4. Use integrated preparation or the separate gripper entry and confirm online, enabled, error-free feedback. The gripper-only entry must keep arm targets and arm-stop calls at zero.
 5. Establish a clear operating area and suitable constraints. Validate coarse alignment, low-speed motion, fine Tool Z/Y and World Z directions, J6 sign, and mode switching.
 6. Measure physical stopping and post-release movement at the intended speed. Confirm input loss and loss of tracking stop command generation. Test the physical emergency stop independently of this software.
 7. Validate the selected camera mode and USB link, actual robot states, joint deltas, write throughput, interrupted-episode cleanup, and available disk space.

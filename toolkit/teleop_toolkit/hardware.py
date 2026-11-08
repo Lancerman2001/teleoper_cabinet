@@ -37,6 +37,8 @@ class XRFrame:
     left_x: bool = False
     left_y: bool = False
     left_controls_valid: bool = False
+    pc_read_started_ns: int | None = None
+    pc_read_finished_ns: int | None = None
 
 
 @dataclass
@@ -88,6 +90,7 @@ class XrSource:
     def read(self) -> XRFrame:
         if not self.connected:
             raise RuntimeError("XR source is not connected")
+        started_ns = time.monotonic_ns()
         # SDK getters are separate cached reads, not an atomic sensor sample.
         raw_pose = self._sdk.get_right_controller_pose()
         raw_grip = self._sdk.get_right_grip()
@@ -113,7 +116,29 @@ class XrSource:
                 raise ValueError("default-like origin/identity pose; confirm controller is tracked")
         except (ValueError, TypeError, OverflowError) as exc:
             raise InputUnavailable(str(exc)) from exc
-        return XRFrame(timestamp, pose, grip, trigger, right_a, right_b)
+        return XRFrame(timestamp, pose, grip, trigger, right_a, right_b,
+                       pc_read_started_ns=started_ns, pc_read_finished_ns=time.monotonic_ns())
+
+    def refresh(self, frame: XRFrame, *, grip_threshold: float) -> XRFrame:
+        """Refresh pose after a blocking feedback read, preserving button edges.
+
+        If an already observed discrete control changes, process the original
+        frame this tick so its A/B/Trigger edge is not lost. A newly observed
+        Grip release always takes priority; a timestamp regression invalidates
+        tracking even if the regressed value exceeds the last processed stamp.
+        """
+        latest = self.read()
+        if latest.timestamp_ns < frame.timestamp_ns:
+            raise InputUnavailable("XR timestamp regressed during feedback read")
+        if latest.right_grip < grip_threshold <= frame.right_grip:
+            return latest
+        if (latest.timestamp_ns == frame.timestamp_ns
+                or (latest.right_a, latest.right_b, latest.right_trigger,
+                    latest.right_grip >= grip_threshold) !=
+                   (frame.right_a, frame.right_b, frame.right_trigger,
+                    frame.right_grip >= grip_threshold)):
+            return frame
+        return latest
 
     def read_left_controls(self) -> dict:
         """Read recording buttons without requiring either controller's pose.
@@ -125,7 +150,7 @@ class XrSource:
         """
         if not self.connected:
             raise RuntimeError("XR source is not connected")
-        result = {"timestamp_ns": 0, "pc_read_ns": 0, "valid": False,
+        result = {"timestamp_ns": 0, "pc_read_ns": 0, "pc_read_started_ns": time.monotonic_ns(), "valid": False,
                   "stream_timestamp_ns": 0, "stream_pc_read_ns": 0,
                   "grip": 0.0, "trigger": 0.0, "x": False, "y": False}
         try:
@@ -165,6 +190,7 @@ class XrSource:
         finally:
             received = time.monotonic_ns()
             result["pc_read_ns"] = result["stream_pc_read_ns"] = received
+            result["pc_read_finished_ns"] = received
         return result
 
     def read_motion_controls(self) -> dict:
@@ -273,6 +299,7 @@ class RealManBackend:
         self.metadata: dict = {}
         self._gripper: dict = {}
         self._gripper_sample_ns = 0
+        self._gripper_refresh_interval_ns = 50_000_000
         self._gripper_commanded = False
         self._execution_status_cache: dict = {}
         self.last_stop_report: dict | None = None
@@ -311,7 +338,7 @@ class RealManBackend:
         sdk = self._sdk
         try:
             self.arm = sdk.RoboticArm(sdk.rm_thread_mode_e.RM_TRIPLE_MODE_E)
-            handle = self.arm.rm_create_robot_arm(self.config["ip"], int(self.config.get("port", 8080)))
+            handle = self.arm.rm_create_robot_arm(self.config.get("ip", "192.0.2.1"), int(self.config.get("port", 8080)))
             if handle is None or getattr(handle, "id", -1) < 0:
                 raise ConnectionError("Could not connect to RealMan controller")
             self.connected = True
@@ -382,7 +409,7 @@ class RealManBackend:
         """Find the local address used to reach the controller without sending data."""
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
-            sock.connect((self.config["ip"], int(self.config.get("port", 8080))))
+            sock.connect((self.config.get("ip", "192.0.2.1"), int(self.config.get("port", 8080))))
             return str(sock.getsockname()[0])
         finally:
             sock.close()
@@ -563,8 +590,10 @@ class RealManBackend:
             raise RuntimeError(f"Controller reports active errors: {err!r}")
         pose = pose_from_controller(raw.get("pose"))
         status = self._execution_status_cache
+        status_refreshed = False
         if not status or time.monotonic_ns() - status["sampled_at_monotonic_ns"] >= 100_000_000:
             status = self._execution_status()
+            status_refreshed = True
         status = status.copy()
         if self.capture_controller_motion_status:
             status["controller_motion"] = self._controller_motion_status_snapshot()
@@ -575,12 +604,23 @@ class RealManBackend:
             if (np.linalg.norm(predicted.position - pose.position) > .002
                     or np.rad2deg(angle_between(predicted.quaternion, pose.quaternion)) > .5):
                 raise RuntimeError("FK disagrees with controller feedback; work/tool frames or model may have changed")
-        if not self._gripper_sample_ns or started - self._gripper_sample_ns >= 100_000_000:
+        if (not self._gripper_sample_ns
+                or started - self._gripper_sample_ns >= self._gripper_refresh_interval_ns):
+            first_gripper_read = not self._gripper_sample_ns
+            gripper_started_ns = time.monotonic_ns()
             gripper = _read_result(self.arm.rm_get_gripper_state(), "rm_get_gripper_state")
             if not isinstance(gripper, dict) or gripper.get("error") != 0:
                 raise RuntimeError(f"Invalid/error gripper state: {gripper!r}")
             self._gripper_sample_ns = time.monotonic_ns()
-            self._gripper = dict(gripper, sampled_at_monotonic_ns=self._gripper_sample_ns)
+            # Offset the first refresh, and re-stagger after a delayed read
+            # makes both caches expire together. Never lengthen the existing
+            # 100 ms refresh interval or move SDK calls to another thread.
+            self._gripper_refresh_interval_ns = (50_000_000 if
+                first_gripper_read or status_refreshed else 100_000_000)
+            self._gripper = dict(gripper, sampled_at_monotonic_ns=self._gripper_sample_ns,
+                                 query_started_ns=gripper_started_ns,
+                                 query_finished_ns=self._gripper_sample_ns,
+                                 sample_timestamp_ns=(gripper_started_ns + self._gripper_sample_ns) // 2)
         return RobotSnapshot(joints, pose, self._gripper.copy(), started, time.monotonic_ns(),
                              status.copy(), joint_started, joint_finished)
 

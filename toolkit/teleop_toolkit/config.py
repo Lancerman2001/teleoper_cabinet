@@ -135,6 +135,12 @@ def validate_config(config, motion=False):
     arm_enabled = config["control"].get("arm_enabled", True)
     if type(arm_enabled) is not bool:
         errors.append("control.arm_enabled 必须为布尔值")
+    gripper_startup = config["control"].get("gripper_startup_in_teleop", False)
+    if type(gripper_startup) is not bool:
+        errors.append("control.gripper_startup_in_teleop 必须为布尔值")
+    if gripper_startup and (arm_enabled is not True or config["control"].get("gripper_enabled") is not True
+                            or cold_gripper_only):
+        errors.append("gripper_startup_in_teleop 要求普通遥操作启用机械臂和夹爪")
     if stop_hold is True and arm_enabled is not True:
         errors.append("stop_hold_current_joint 要求 control.arm_enabled 为 true")
     if speedup is True and arm_enabled is not True:
@@ -144,6 +150,29 @@ def validate_config(config, motion=False):
         number("control", key, maximum=maximum)
     for key in ("gripper_open", "gripper_close"):
         number("control", key, maximum=1000, integer=True)
+    if type(config["control"].get("refresh_input_after_feedback", False)) is not bool:
+        errors.append("control.refresh_input_after_feedback 必须为布尔值")
+    rotation_filter = config["control"].get("rotation_filter", {})
+    if not isinstance(rotation_filter, dict):
+        errors.append("control.rotation_filter 必须为对象")
+    else:
+        if type(rotation_filter.get("adaptive", False)) is not bool:
+            errors.append("control.rotation_filter.adaptive 必须为布尔值")
+        for key, default, low, high in (("speed_coefficient", .1, 0, 1),
+                                       ("derivative_cutoff_hz", 1., .1, 20)):
+            value = rotation_filter.get(key, default)
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not np.isfinite(value) or not low <= value <= high):
+                errors.append(f"control.rotation_filter.{key} 数值无效")
+    telemetry = config["recording"].get("telemetry", {})
+    if not isinstance(telemetry, dict):
+        errors.append("recording.telemetry 必须为对象")
+    else:
+        if type(telemetry.get("async", False)) is not bool:
+            errors.append("recording.telemetry.async 必须为布尔值")
+        queue_size = telemetry.get("queue_size", 2048)
+        if type(queue_size) is not int or not 16 <= queue_size <= 8192:
+            errors.append("recording.telemetry.queue_size 必须为16至8192的整数")
     if type(config["control"].get("gripper_enabled")) is not bool:
         errors.append("control.gripper_enabled 必须为布尔值")
     fine = config['control'].get('fine', {})
@@ -314,7 +343,7 @@ def validate_config(config, motion=False):
         # Cartesian/joint rates, workspace and duration remain independently bounded.
         if config["control"].get("backend") != "joint":
             errors.append("受限方向试动必须使用 joint 后端")
-        rate_factor = 2 if speedup_allowed else (1.5 if full_function_allowed else 1)
+        rate_factor = 2 if (speedup_allowed or full_function_allowed) else 1
         caps = [("control", "scale_factor", 1.0 if free_workspace_trial else .8),
                 ("safety", "max_linear_speed_m_s", .02 * rate_factor),
                 ("safety", "max_angular_speed_deg_s", 6 * rate_factor),
@@ -369,6 +398,7 @@ def validate_config(config, motion=False):
         if enabled and cold_gripper_only:
             errors.append("夹爪冷启动专项不启用分段相机录制")
         limits = {"queue_size": (8, 2048, True), "input_timeout_ms": (50, 1000, False),
+                  "start_hold_ms": (500, 3000, False),
                   "reconnect_timeout_ms": (250, 10000, False),
                   "max_state_gap_ms": (1, 2000, False), "pairing_max_gap_ms": (1, 2000, False),
                   "close_timeout_s": (0.1, 10, False), "jpeg_quality": (1, 100, True),
