@@ -2,6 +2,17 @@
 
 English | [简体中文](CHANGELOG-ZH.md)
 
+## v1.1.0-preview.1 — 2026-11-08, Preview · Latest
+
+- Default main functional code and the recommended stable release remain v1.0.1. Original v1.0.0/v1.0.1 tags, releases and downloads are retained. Preview code is isolated on preview/1.1.0 and v1.1.0-preview.1.
+- Full profiles add right Trigger stop/latch with explicit release and reset, plus left-stick-click stop, confirmation, save and exit. Stop reads do not require valid pose; checks repeat before command dispatch.
+- Separate wrist experiment fixes J1–J3 and retreats J4 at most 3 degrees at 2 degrees/s. The 2 mm whole-path Arm_Tip model bound is not a measured grasp-center guarantee. Ordinary entries keep recovery disabled.
+- J4 terminal margin warnings, isolated-process haptic submission and Unity receiver source. Haptics are off by default; no APK or physical vibration has been validated.
+- The publication tree passes 782 offline tests, including 52 added feature tests, two 240-row synthetic demonstrations and temporary launcher checks. No real hardware was connected or driven; physical stopping, tool movement and headset integration remain pending.
+- GitHub's native prerelease flag is off to allow a Preview title plus Latest. Product status remains Preview. Formal v1.1.0 will be published separately after further testing and improvement.
+
+[Preview release notes](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.1.0-preview.1)
+
 ## v1.0.1 — 2026-11-08, official
 
 - Two duration entries: `teleop_unlimited.sh` removes the total motion-duration budget; `teleop_60s.sh` retains a 60 s budget shared across pauses and mode switches. `full_test.sh` defaults to the unlimited template. Both entries keep operator confirmation and the same startup/stop checks.

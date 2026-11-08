@@ -1,5 +1,4 @@
-# Portable v1.0.1 profile; copy to a site-local configuration before motion.
-# Site confirmations are disabled. Operator OK and the startup stop check remain required.
+# Preview: site confirmations remain disabled; hardware validation is pending.
 robot:
   ip: 192.0.2.1
   port: 8080
@@ -55,6 +54,20 @@ control:
   full_function_trial: true
   unlimited_motion_budget: true
   speed_experiment: true
+  operator_stop_buttons: true
+  wrist_recovery:
+    enabled: false
+    warning_margin_deg: 12.0
+    max_retreat_deg: 3.0
+    joint_speed_deg_s: 2.0
+    max_reference_displacement_m: 0.002
+    max_orientation_change_deg: 5.0
+    max_joint_tracking_error_deg: 1.0
+    timeout_s: 5.0
+  haptics:
+    enabled: false
+    receiver_confirmed: false
+    device_id: ''
 alignment:
   trigger_on: 0.8
   trigger_off: 0.2

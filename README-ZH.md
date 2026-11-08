@@ -2,22 +2,26 @@
 
 [English](README.md) | 简体中文
 
+**当前检出的是 v1.1.0-preview.1，不是稳定分支。** 稳定版仍推荐 v1.0.1。以下通用安装与原有功能沿用稳定版说明；本检出新增停止键，操作前先读 [预览版指南](docs/PREVIEW-1.1.0-ZH.md)。
+
 文档默认使用英文，简体中文对应版本统一采用 `-ZH.md` 后缀，并在每页顶部提供语言切换链接。
 
 本项目为六轴 RealMan 机械臂提供相对笛卡尔遥操作、可选的摇杆精调、独立夹爪指令，以及单台 RealSense D435/D435i 的本地记录。右手柄控制机器人；左手柄选择控制模式，并将 RGB、深度或双流图像与实测关节状态一同记录。
 
 ## 版本与下载
 
-**当前版本：[v1.0.1](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.1)**。仓库的 [Latest 发布页](https://github.com/Lancerman2001/teleoper_cabinet/releases/latest) 指向当前正式版本。下载需要拥有这个私有仓库的访问权限。
+**推荐稳定版：[v1.0.1](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.1)**。默认 `main` 分支保留 v1.0.1 功能代码，本页仍以它的安装和操作为主。[Latest 发布页](https://github.com/Lancerman2001/teleoper_cabinet/releases/latest) 指向 **v1.1.0-preview.1 预览版**，尚待实机验证。下载需要私有仓库访问权限。
 
 | 版本 | 下载 | 更新内容 |
 |---|---|---|
-| **v1.0.1 — Latest** | [源码 ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.1/teleoper_cabinet-1.0.1.zip) | 确认后的速度档、连续世界Z、J6反向映射、无限时及60秒入口 |
+| **v1.0.1 — 推荐稳定版** | [源码 ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.1/teleoper_cabinet-1.0.1.zip) | 确认后的速度档、连续世界Z、J6反向映射、无限时及60秒入口 |
+| **v1.1.0-preview.1 — Preview · Latest** | [预览源码 ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.1.0-preview.1/teleoper_cabinet-1.1.0-preview.1.zip) · [发布说明](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.1.0-preview.1) | 停止键、独立 J4 小步回退、震动接收源码；实机与 APK 验证待完成 |
 | v1.0.0 | [原版源码 ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.0/teleoper_cabinet-1.0.0.zip) · [发布页](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.0) | 保留原有提交对应的已发布基线 |
 
+预览功能位于独立的 [preview/1.1.0 分支](https://github.com/Lancerman2001/teleoper_cabinet/tree/preview/1.1.0)，[功能及验证边界](https://github.com/Lancerman2001/teleoper_cabinet/blob/preview/1.1.0/docs/PREVIEW-1.1.0-ZH.md) 单独说明。为实现“Preview 标题＋Latest”，GitHub 的原生 prerelease 标志关闭，产品状态仍为预览版；正式 v1.1.0 尚未发布。
 正式源码包默认**不限制总运动时长**，同时保留可选的60秒配置。此前较早的v1.0.1快照归档为 [v1.0.1-preview.1](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.1-preview.1)，v1.0.0保持不变。
 
-详细更新及验证范围见 [CHANGELOG-ZH.md](CHANGELOG-ZH.md)。版本标签固定对应源码快照；main 分支后续可能继续变化。
+详细更新及验证范围见 [CHANGELOG-ZH.md](CHANGELOG-ZH.md)。版本标签固定对应源码快照；main 的功能代码目前保留稳定版。
 
 ## 环境要求与安装
 
@@ -183,7 +187,9 @@ cp toolkit/config.recording-d435.yaml toolkit/config.recording-d435.local.yaml
 
 | 输入 | 功能 |
 |---|---|
-| 右 Trigger | 在 Grip 松开时建立／冻结粗定位的手柄到机械臂坐标轴对齐 |
+| 右 Trigger | 运动中／Grip握住／停止中：停止并锁定；空闲未锁定：对齐；锁定后：通过明确松开与停稳门禁才可复位 |
+| 左摇杆按下 | 停止、确认停稳并保存退出；属于软件停止，不是硬件急停 |
+| 右摇杆按下 | 只在独立腕部实验中准备回退；随后新按住Grip才执行 |
 | 按住右侧 Grip | 提供运动许可；粗定位跟随手部相对位姿，精调跟随摇杆输入 |
 | 松开右 Grip | 停止机械臂，并结束当前运动段 |
 | 右 A / B | 打开／闭合夹爪；新鲜输入就绪后，不依赖对齐或 Grip |

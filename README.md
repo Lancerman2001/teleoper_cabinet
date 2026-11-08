@@ -2,22 +2,26 @@
 
 English | [简体中文](README-ZH.md)
 
+**This checkout contains v1.1.0-preview.1.** v1.0.1 remains the recommended stable release. General installation and existing features below follow the stable guide; this checkout adds stop controls. Read the [preview guide](docs/PREVIEW-1.1.0.md) before operating it.
+
 English is the default documentation language. Simplified Chinese counterparts use the `-ZH.md` suffix, with language links at the top of each page.
 
 Relative Cartesian teleoperation for a six-axis RealMan arm, optional joystick fine control, independent gripper commands, and local recording from one RealSense D435/D435i. The right controller operates the robot; the left controller selects the control mode and records RGB, depth, or both alongside measured joint states.
 
 ## Versions and downloads
 
-**Current official release: [v1.0.1](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.1)**. The repository's [Latest release](https://github.com/Lancerman2001/teleoper_cabinet/releases/latest) points to the current published version. Downloads require access to this private repository.
+**Recommended stable release: [v1.0.1](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.1)**. Default `main` retains the v1.0.1 functional code; this page continues to describe its installation and operation. [Latest release](https://github.com/Lancerman2001/teleoper_cabinet/releases/latest) points to **v1.1.0-preview.1**, pending physical validation. Downloads require access to this private repository.
 
 | Version | Download | Changes |
 |---|---|---|
-| **v1.0.1 — Latest** | [Source ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.1/teleoper_cabinet-1.0.1.zip) | Confirmed speed profiles, continuous World Z, reversed J6 mapping, unlimited and 60 s entries |
+| **v1.0.1 — Recommended stable** | [Source ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.1/teleoper_cabinet-1.0.1.zip) | Confirmed speed profiles, continuous World Z, reversed J6 mapping, unlimited and 60 s entries |
+| **v1.1.0-preview.1 — Preview · Latest** | [Preview source ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.1.0-preview.1/teleoper_cabinet-1.1.0-preview.1.zip) · [Release notes](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.1.0-preview.1) | Stop buttons, separate small-step J4 retreat, haptics receiver source; hardware and APK validation pending |
 | v1.0.0 | [Original source ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.0/teleoper_cabinet-1.0.0.zip) · [Release](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.0) | Original published baseline, preserved at its existing commit |
 
+Preview features live on the separate [preview/1.1.0 branch](https://github.com/Lancerman2001/teleoper_cabinet/tree/preview/1.1.0); see its [feature and validation guide](https://github.com/Lancerman2001/teleoper_cabinet/blob/preview/1.1.0/docs/PREVIEW-1.1.0.md). To support a Preview title plus Latest, GitHub's native prerelease flag is off. Product status remains Preview; formal v1.1.0 has not been released.
 The official ZIP defaults to **no total motion-duration limit** and also includes the optional 60 s profile. The earlier v1.0.1 snapshot is archived as [v1.0.1-preview.1](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.1-preview.1); v1.0.0 remains unchanged.
 
-See [CHANGELOG.md](CHANGELOG.md) for changes and validation limits. Release tags are fixed snapshots; the main branch may change later.
+See [CHANGELOG.md](CHANGELOG.md) for changes and validation limits. Release tags are fixed snapshots; main currently retains the stable functional code.
 
 ## Requirements and installation
 
@@ -183,7 +187,9 @@ It uses that local profile's features and budget; it does not automatically enab
 
 | Input | Function |
 |---|---|
-| Right Trigger | Establish/freeze the coarse controller-to-robot axis alignment while Grip is released |
+| Right Trigger | Moving / Grip held / stopping: stop and latch; idle and unlocked: align; latched: reset only after explicit release and confirmed stopping |
+| Left stick click | Stop, confirm and save before exit; software stopping, not hardware emergency stop |
+| Right stick click | Prepare recovery in the separate wrist experiment; a subsequent new Grip press starts execution |
 | Right side Grip held | Motion permit; coarse mode follows relative hand pose, fine mode follows the sticks |
 | Right Grip released | Stop the arm and end the current motion segment |
 | Right A / B | Open / close the gripper, independent of alignment and Grip after fresh inputs are armed |

@@ -18,6 +18,7 @@ CONFIGS = {
     'config.yaml', 'config.normal-restore.yaml', 'config.full-function.template.yaml',
     'config.gripper-startup-ab.yaml', 'config.recording-d435.yaml',
     'config.full-function.unlimited.yaml', 'config.full-function.60s.yaml',
+    'config.wrist-recovery.template.yaml',
 }
 DOC_PAIRS = {
     'README.md': 'README-ZH.md',
@@ -25,9 +26,13 @@ DOC_PAIRS = {
     'docs/ENVIRONMENT.md': 'docs/ENVIRONMENT-ZH.md',
     'docs/VALIDATION.md': 'docs/VALIDATION-ZH.md',
     'THIRD_PARTY_NOTICES.md': 'THIRD_PARTY_NOTICES-ZH.md',
+    'docs/PREVIEW-1.1.0.md': 'docs/PREVIEW-1.1.0-ZH.md',
+    'vr_client/README.md': 'vr_client/README-ZH.md',
 }
 FILES = {
-    'CHANGELOG.md',
+    'CHANGELOG.md', 'offline_check.sh', 'wrist_recovery_test.sh',
+    'tools/offline_check.py', 'vr_client/TeleopHapticsReceiver.cs',
+    'docs/PREVIEW-1.1.0.md', 'vr_client/README.md',
     '.env.example', '.gitattributes', '.gitignore', 'README.md', 'THIRD_PARTY_NOTICES.md',
     'requirements.txt', 'teleop.sh', 'full_test.sh', 'gripper_ab.sh', 'record_d435.sh',
     'run_in_env.sh', 'docs/ENVIRONMENT.md', 'docs/VALIDATION.md',
@@ -119,6 +124,14 @@ def main():
             errors.append(f'{filename}: camera serial must remain unset')
         if Path(config['recording']['root']).is_absolute():
             errors.append(f'{filename}: recording output must be portable')
+        haptics = config['control'].get('haptics', {})
+        if haptics and (haptics.get('enabled') is not False or
+                        haptics.get('receiver_confirmed') is not False or
+                        haptics.get('device_id') != ''):
+            errors.append(f'{filename}: haptics must remain disabled and unconfigured')
+        wrist = config['control'].get('wrist_recovery', {})
+        if wrist.get('enabled') and filename != 'config.wrist-recovery.template.yaml':
+            errors.append(f'{filename}: wrist recovery belongs only in the separate experiment')
         restore = config['control'].get('one_shot_restore_config')
         if restore and (Path(restore).is_absolute() or not restore.endswith('.local.yaml')):
             errors.append(f'{filename}: recovery path must name a local relative profile')

@@ -193,6 +193,57 @@ class XrSource:
             result["pc_read_finished_ns"] = received
         return result
 
+    def read_operator_controls(self) -> dict:
+        """Read stop buttons independently of controller pose and recording.
+
+        All required getters must exist. Missing/invalid input is reported as
+        unavailable, never silently converted into released stop buttons.
+        """
+        if not self.connected:
+            raise RuntimeError('XR source is not connected')
+        result = dict(valid=False, timestamp_ns=0, pc_read_ns=0)
+        try:
+            for attempt in range(3):
+                before = self._sdk.get_time_stamp_ns()
+                analogue = dict(grip=self._sdk.get_right_grip(), trigger=self._sdk.get_right_trigger())
+                buttons = dict(left_click=self._sdk.get_left_axis_click(),
+                    right_click=self._sdk.get_right_axis_click(), a=self._sdk.get_A_button(),
+                    b=self._sdk.get_B_button(), y=self._sdk.get_Y_button())
+                axes = dict(right_axis=self._sdk.get_right_axis(), left_axis=self._sdk.get_left_axis())
+                after = self._sdk.get_time_stamp_ns()
+                for stamp in (before, after):
+                    if (isinstance(stamp, (bool, np.bool_))
+                            or not isinstance(stamp, (int, np.integer)) or stamp <= 0):
+                        raise ValueError('Operator SDK timestamp must be a positive integer')
+                if after < before:
+                    raise ValueError('Operator SDK timestamp regressed')
+                for key, value in analogue.items():
+                    if (isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.integer, np.floating))
+                            or not np.isfinite(value) or not 0 <= value <= 1):
+                        raise ValueError('Invalid operator Grip/Trigger')
+                    analogue[key] = float(value)
+                for key, value in buttons.items():
+                    if not isinstance(value, (bool, np.bool_, int, np.integer)) or value not in (0, 1):
+                        raise ValueError('Invalid operator button')
+                    buttons[key] = bool(value)
+                for key, value in axes.items():
+                    if (np.asarray(value).shape != (2,) or any(isinstance(v, (bool, np.bool_))
+                            or not isinstance(v, (int, float, np.integer, np.floating))
+                            or not np.isfinite(v) or not -1 <= v <= 1 for v in value)):
+                        raise ValueError('Invalid operator stick')
+                    axes[key] = [float(v) for v in value]
+                if before != after:
+                    if attempt == 2:
+                        raise ValueError('SDK timestamp changed during operator controls read')
+                    continue
+                result.update(valid=True, timestamp_ns=int(after), **analogue, **buttons, **axes)
+                break
+        except Exception as exc:
+            result['error'] = f'{type(exc).__name__}: {exc}'
+        finally:
+            result['pc_read_ns'] = time.monotonic_ns()
+        return result
+
     def read_motion_controls(self) -> dict:
         """Read optional fine-control axes without altering the pose input path.
 

@@ -18,6 +18,9 @@ def simulated_full_profile(*, legacy_rates=False):
     else:
         raise AssertionError('Published template unexpectedly authorizes motion')
     config = deepcopy(template)
+    # Legacy simulated sources omit the independent stop-button channel.
+    # Dedicated operator-stop tests exercise it with fresh synthetic controls.
+    config['control']['operator_stop_buttons'] = False
     config['safety'].update(axes_confirmed=True, emergency_stop_confirmed=True)
     config['control']['fine']['axes_confirmed'] = True
     config['control']['one_shot_restore_config'] = str(toolkit / 'config.normal-restore.yaml')

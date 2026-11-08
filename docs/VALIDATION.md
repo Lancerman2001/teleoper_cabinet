@@ -4,6 +4,13 @@ English | [简体中文](VALIDATION-ZH.md)
 
 The repository contains source and tests, not a deployment's recordings, runtime logs, local configurations, credentials, or device identifiers. Generated reports belong in an ignored local directory or a temporary path.
 
+
+## v1.1.0-preview.1 publication check
+
+The publication tree passes **782 offline tests**, including 52 stop-button, startup-stop, wrist-recovery and haptic-isolation tests plus the existing publication-default checks. It uses the pinned CPython 3.10 dependency environment, with physical connections forbidden in parent and synthetic workers. Two 240-row synthetic demonstrations pass, with zero actuator transmissions in dry mode. Four full/wrist templates prepare through temporary simulated configurations without changing published confirmations.
+
+The local development checkpoint separately passed 775 tests; its rollback copy passed 723 with all 840 file hashes unchanged. Published kinematics fixtures are synthetic; no measured poses or local records are included. New features have not run on real hardware. C# compilation and APK build/install remain pending; haptics are disabled. See the [preview guide](PREVIEW-1.1.0.md). The v1.0.1 record below retains its original validation scope.
+
 ## Offline release check
 
 Run the final staged source tree with the documented interpreter and dependencies:

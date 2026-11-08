@@ -49,6 +49,34 @@ def validate_config(config, motion=False):
             errors.append(f"{section}.{key} 数值无效")
 
     robot = config["robot"]
+    if type(config['control'].get('operator_stop_buttons', False)) is not bool:
+        errors.append('control.operator_stop_buttons 必须为布尔值')
+    wrist = config['control'].get('wrist_recovery', {})
+    if not isinstance(wrist, dict) or type(wrist.get('enabled', False)) is not bool:
+        errors.append('control.wrist_recovery 必须为对象，enabled 必须为布尔值')
+    else:
+        caps = dict(warning_margin_deg=20., max_retreat_deg=3., joint_speed_deg_s=2.,
+            max_reference_displacement_m=.002, max_orientation_change_deg=5.,
+            max_joint_tracking_error_deg=1., timeout_s=5.)
+        for key, cap in caps.items():
+            value = wrist.get(key, min(cap, 12.) if key == 'warning_margin_deg' else cap)
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not np.isfinite(value) or not 0 < value <= cap):
+                errors.append('control.wrist_recovery.' + key + ' 超出小步实验限制')
+        if wrist.get('enabled'):
+            if (config['control'].get('operator_stop_buttons') is not True
+                    or config['control'].get('backend') != 'joint'
+                    or config['control'].get('arm_enabled', True) is not True
+                    or config['robot'].get('stop_mode', 'slow') != 'quick'
+                    or config['safety'].get('joint_limit_margin_deg', 0) < 10):
+                errors.append('wrist_recovery 要求停止键、关节后端、quick 停止和至少10度关节余量')
+    haptics = config['control'].get('haptics', {})
+    if not isinstance(haptics, dict) or any(type(haptics.get(k, False)) is not bool for k in ('enabled', 'receiver_confirmed')):
+        errors.append('control.haptics 及 enabled/receiver_confirmed 格式无效')
+    elif haptics.get('enabled') and (haptics.get('receiver_confirmed') is not True
+            or not isinstance(haptics.get('device_id'), str) or not haptics['device_id'].strip()
+            or len(haptics['device_id']) > 64):
+        errors.append('启用震动前必须安装头显接收端、确认 receiver_confirmed 并填写 device_id')
     capture_motion_status = robot.get("capture_controller_motion_status", False)
     if type(capture_motion_status) is not bool:
         errors.append("robot.capture_controller_motion_status 必须为布尔值")
