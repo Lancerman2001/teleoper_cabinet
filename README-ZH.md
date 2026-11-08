@@ -8,16 +8,18 @@
 
 ## 版本与下载
 
-**当前版本：[v1.0.1](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.1)**。仓库的 [Latest 发布页](https://github.com/Lancerman2001/teleoper_cabinet/releases/latest) 指向当前正式版本。下载需要拥有这个私有仓库的访问权限。
+**推荐稳定版：[v1.0.1](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.1)**。默认 `main` 分支保留 v1.0.1 功能代码，本页仍以它的安装和操作为主。[Latest 发布页](https://github.com/Lancerman2001/teleoper_cabinet/releases/latest) 指向 **v1.1.0-preview.1 预览版**，尚待实机验证。下载需要私有仓库访问权限。
 
 | 版本 | 下载 | 更新内容 |
 |---|---|---|
-| **v1.0.1 — Latest** | [源码 ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.1/teleoper_cabinet-1.0.1.zip) | 确认后的速度档、连续世界Z、J6反向映射、无限时及60秒入口 |
+| **v1.0.1 — 推荐稳定版** | [源码 ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.1/teleoper_cabinet-1.0.1.zip) | 确认后的速度档、连续世界Z、J6反向映射、无限时及60秒入口 |
+| **v1.1.0-preview.1 — Preview · Latest** | [预览源码 ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.1.0-preview.1/teleoper_cabinet-1.1.0-preview.1.zip) · [发布说明](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.1.0-preview.1) | 停止键、独立 J4 小步回退、震动接收源码；实机与 APK 验证待完成 |
 | v1.0.0 | [原版源码 ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.0/teleoper_cabinet-1.0.0.zip) · [发布页](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.0) | 保留原有提交对应的已发布基线 |
 
+预览功能位于独立的 [preview/1.1.0 分支](https://github.com/Lancerman2001/teleoper_cabinet/tree/preview/1.1.0)，[功能及验证边界](https://github.com/Lancerman2001/teleoper_cabinet/blob/preview/1.1.0/docs/PREVIEW-1.1.0-ZH.md) 单独说明。为实现“Preview 标题＋Latest”，GitHub 的原生 prerelease 标志关闭，产品状态仍为预览版；正式 v1.1.0 尚未发布。
 正式源码包默认**不限制总运动时长**，同时保留可选的60秒配置。此前较早的v1.0.1快照归档为 [v1.0.1-preview.1](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.1-preview.1)，v1.0.0保持不变。
 
-详细更新及验证范围见 [CHANGELOG-ZH.md](CHANGELOG-ZH.md)。版本标签固定对应源码快照；main 分支后续可能继续变化。
+详细更新及验证范围见 [CHANGELOG-ZH.md](CHANGELOG-ZH.md)。版本标签固定对应源码快照；main 的功能代码目前保留稳定版。
 
 ## 环境要求与安装
 
