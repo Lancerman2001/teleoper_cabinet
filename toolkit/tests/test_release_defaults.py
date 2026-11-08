@@ -23,6 +23,7 @@ REPOSITORY = TOOLKIT.parent
 TEMPLATES = ('config.yaml', 'config.normal-restore.yaml',
              'config.full-function.template.yaml', 'config.gripper-startup-ab.yaml',
              'config.recording-d435.yaml')
+TEMPLATES += ('config.full-function.unlimited.yaml', 'config.full-function.60s.yaml')
 
 
 class ReleaseDefaultsTests(unittest.TestCase):

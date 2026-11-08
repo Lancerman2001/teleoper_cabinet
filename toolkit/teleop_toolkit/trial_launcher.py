@@ -86,6 +86,8 @@ def main(argv=None):
             else:
                 print(f"首次运动起预算{config['control'].get('motion_budget_s', 10)}秒（含停顿）。", flush=True)
             safety, fine = config['safety'], config['control']['fine']
+            if config['control'].get('speed_experiment', False):
+                print('下列为配置的高档上限，须先通过本轮低速松Grip试停才生效。', flush=True)
             print(f"粗定位上限：{safety['max_linear_speed_m_s']*1000:g}mm/s、"
                   f"{safety['max_angular_speed_deg_s']:g}°/s；精调上限："
                   f"{fine.get('linear_speed_m_s', .005)*1000:g}mm/s、"

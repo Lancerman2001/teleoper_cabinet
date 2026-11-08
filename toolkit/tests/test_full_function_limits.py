@@ -59,13 +59,13 @@ class FullFunctionConfigTests(unittest.TestCase):
         target = Pose(measured.position + [0., 0., .005], measured.quaternion)
         translation = planner.plan(target, measured, q, .02)
         self.assertTrue(translation.accepted)
-        self.assertAlmostEqual(np.linalg.norm(translation.pose.position-measured.position), .0008)
+        self.assertAlmostEqual(np.linalg.norm(translation.pose.position-measured.position), .0012)
         planner.reset(measured, q)
         target = Pose(measured.position, euler_to_quat([0., 0., np.deg2rad(1.)]))
         rotation = planner.plan(target, measured, q, .02)
         self.assertTrue(rotation.accepted)
         self.assertAlmostEqual(np.rad2deg(angle_between(rotation.pose.quaternion, measured.quaternion)),
-                               .24, delta=2e-6)
+                               .36, delta=2e-6)
         options = config['control']['fine']
         fine = FinePlanner(planner, robot.fk, linear_speed_m_s=options['linear_speed_m_s'],
             j6_speed_deg_s=options['j6_speed_deg_s'],
@@ -78,12 +78,12 @@ class FullFunctionConfigTests(unittest.TestCase):
                 result = fine.plan(FineIntent(axis, 1.), measured, q, .02)
                 self.assertTrue(result.accepted)
                 if axis == 'right_y':
-                    self.assertAlmostEqual(np.linalg.norm(result.pose.position-measured.position), .0008)
+                    self.assertAlmostEqual(np.linalg.norm(result.pose.position-measured.position), .0016)
                 else:
-                    self.assertAlmostEqual(abs(result.joint_deg[5]), .24)
-                self.assertLessEqual(np.max(np.abs(result.joint_deg-q)), .32+1e-9)
-                for key, value in FULL_RATES.items():
-                    self.assertEqual(getattr(planner, key), value)
+                    self.assertAlmostEqual(abs(result.joint_deg[5]), .6)
+                self.assertLessEqual(np.max(np.abs(result.joint_deg-q)), .64+1e-9)
+                for key in FULL_RATES:
+                    self.assertEqual(getattr(planner, key), config['safety'][key])
 
     def test_valid_opt_in_accepts_exact_rates_without_mutating_config(self):
         config = full_profile()

@@ -12,8 +12,10 @@
 
 | 版本 | 下载 | 更新内容 |
 |---|---|---|
-| **v1.0.1 — Latest** | [源码 ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.1/teleoper_cabinet-1.0.1.zip) | 跟随响应优化、时间戳对齐、主动确认开始录制、夹爪准备整合 |
+| **v1.0.1 — Latest** | [源码 ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.1/teleoper_cabinet-1.0.1.zip) | 确认后的速度档、连续世界Z、J6反向映射、无限时及60秒入口 |
 | v1.0.0 | [原版源码 ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.0/teleoper_cabinet-1.0.0.zip) · [发布页](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.0) | 保留原有提交对应的已发布基线 |
+
+正式源码包默认**不限制总运动时长**，同时保留可选的60秒配置。此前较早的v1.0.1快照归档为 [v1.0.1-preview.1](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.1-preview.1)，v1.0.0保持不变。
 
 详细更新及验证范围见 [CHANGELOG-ZH.md](CHANGELOG-ZH.md)。版本标签固定对应源码快照；main 分支后续可能继续变化。
 
@@ -83,6 +85,8 @@ python -m pip check
 cp toolkit/config.yaml toolkit/config.local.yaml
 cp toolkit/config.normal-restore.yaml toolkit/config.normal-restore.local.yaml
 cp toolkit/config.full-function.template.yaml toolkit/config.full-function.local.yaml
+cp toolkit/config.full-function.unlimited.yaml toolkit/config.full-function.unlimited.local.yaml
+cp toolkit/config.full-function.60s.yaml toolkit/config.full-function.60s.local.yaml
 cp toolkit/config.gripper-startup-ab.yaml toolkit/config.gripper-startup-ab.local.yaml
 cp toolkit/config.recording-d435.yaml toolkit/config.recording-d435.local.yaml
 ```
@@ -91,7 +95,9 @@ cp toolkit/config.recording-d435.yaml toolkit/config.recording-d435.local.yaml
 |---|---|
 | `config.yaml` | 通用控制配置；现场检查完成之前会拒绝启用运动 |
 | `config.normal-restore.yaml` | 全功能本地配置所引用的非单次恢复配置 |
-| `config.full-function.template.yaml` | 粗定位、摇杆精调、夹爪和分段记录 |
+| `config.full-function.template.yaml` | 默认全功能配置，不限制总运动时长 |
+| `config.full-function.unlimited.yaml` | 明确的无限时入口，保留相同启动和停止检查 |
+| `config.full-function.60s.yaml` | 控制参数相同，首次Grip运动起计60秒，包含暂停 |
 | `config.gripper-startup-ab.yaml` | 仅夹爪冷启动流程；全程禁用机械臂控制 |
 | `config.recording-d435.yaml` | 相机记录与机械臂只读反馈 |
 
@@ -150,6 +156,17 @@ cp toolkit/config.recording-d435.yaml toolkit/config.recording-d435.local.yaml
 
 `--prepare-only` 使用相同的真实运动配置校验，因此同样要求完成现场确认。它不会初始化硬件，也不会消费该配置。
 
+完成对应本地配置后，可选择以下入口。`full_test.sh` 默认使用无限时模板。入口不会自动选择或确认本地配置，需要按示例显式传入路径。
+
+```bash
+# Unlimited total duration; startup admission and stop protections remain enabled.
+./teleop_unlimited.sh --template "$PWD/toolkit/config.full-function.unlimited.local.yaml" --prepare-only
+./teleop_unlimited.sh --template "$PWD/toolkit/config.full-function.unlimited.local.yaml"
+
+# Optional 60-second motion budget, including pauses and mode switches.
+./teleop_60s.sh --template "$PWD/toolkit/config.full-function.60s.local.yaml"
+```
+
 每次运行都会在 `toolkit/runs/` 下创建唯一配置，并在 `logs/` 下保存终端日志。单次消费标记用于防止复用已领取的配置。配置与其消费标记应成对保留；需要新一轮运行时重新执行启动器，不要删除标记。通过相同输出目录并发启动的进程会被进程锁拒绝。
 
 按提示松开全部控制键。粗定位模式下，按下并松开右 Trigger 完成对齐，然后按住右手**侧面的 Grip 握持键**运动。前方 Trigger 不是运动许可键。结束会话时，松开右 Grip、等待停止确认，再按 Ctrl+C。若出现反馈、停止或 SDK 错误，应先停止并排查，再恢复操作。
@@ -171,7 +188,7 @@ cp toolkit/config.recording-d435.yaml toolkit/config.recording-d435.local.yaml
 | 松开右 Grip | 停止机械臂，并结束当前运动段 |
 | 右 A / B | 打开／闭合夹爪；新鲜输入就绪后，不依赖对齐或 Grip |
 | 左实体 Y | 在 Grip 和 Trigger 松开、双杆回中且停止门禁已解除时，切换粗定位／精调 |
-| 精调时右杆左／右 | J6 正向／负向；从夹爪前方向机械臂看，分别为逆时针／顺时针 |
+| 精调时右杆左／右 | J6 负向／正向；顺逆时针以实际操作视角核对 |
 | 精调时右杆上／下 | 当前 Arm_Tip +Z / -Z |
 | 精调时左杆左／右 | 按模板中的符号约定，对应当前 Arm_Tip -Y / +Y；需要现场核对 |
 | 精调时左杆上／下 | World +Z / -Z，转换到当前工作坐标系 |
@@ -185,20 +202,24 @@ cp toolkit/config.recording-d435.yaml toolkit/config.recording-d435.local.yaml
 
 ## 运动限制与停止
 
-全功能模板将粗定位与精调的**指令速度上限**设置为一致：
+正式配置采用以下**指令上限**：
 
-| 限制 | 粗定位 | 精调 |
+| 限制 | 粗定位跟随 | 摇杆模式 |
 |---|---:|---:|
-| 笛卡尔平移 | 40 mm/s | 40 mm/s |
-| 笛卡尔姿态／J6请求 | 12 deg/s | 12 deg/s |
-| 每个关节 | 16 deg/s | 16 deg/s |
-| 50 Hz下的关节单步 | 0.32 deg | 0.32 deg |
+| 笛卡尔平移 | 60 mm/s | 80 mm/s |
+| 笛卡尔姿态／J6请求 | 18 deg/s | 30 deg/s |
+| 每个关节 | 24 deg/s | 32 deg/s |
+| 50 Hz下关节单步 | 0.48 deg | 0.64 deg |
 
-粗定位限制在 `safety` 中配置；精调请求和可选覆盖参数位于 `control.fine`。精调采用 0.15 死区和二次响应曲线，指令前导限制为 2 mm / 2 deg。摇杆小幅偏转、IK 回溯或反馈约束都可能使实际速度降低。这些是软件指令限制，不是厂家设计上限，也不是经过认证的实体瞬时速度限制。
+平移倍率0.7，摇杆死区0.15，采用线性响应。每只摇杆选一个分量，两只摇杆可组合。粗定位限制在 `safety`，摇杆限制在 `control.fine`；IK、反馈和关节约束可能降低实际速度。
 
-输入超时为 200 ms。全功能试验保留 10 deg 关节限位余量、5 deg 关节跟踪误差界限，以及 **2 s 停止确认期限**。停止会禁止后续机械臂目标，且不会追加 CANFD 位置保持目标。仅有 SDK 成功返回并不足够：重新接合之前，独立反馈样本必须通过稳定窗口和新鲜度检查。稳定窗口阈值不是松开控制后总漂移量的界限。
+每次启用运动时，先将跟随限制为20mm/s、6°/s，目标范围10mm／1°。右Trigger完成对齐，按右Grip小幅运动后松开。本轮匹配请求的停稳确认需在1秒内完成，且最大关节反馈漂移不超过1°；随后检测到真实的新鲜松Grip，才解锁配置的高档和摇杆模式。启动试停失败会结束本轮，不会放宽原有2秒停稳期限。这些是软件诊断准入条件，不是经过认证的实体停止上限。
 
-全功能配置不限制总运行时长。调整该预算不会关闭跟踪、关节限位、输入或停止检查。非单次／通用配置有自己的时长预算。本软件不实现障碍物避让，也不保证停止后零超调。
+摇杆指令领先反馈的硬界保留为5mm／3°，规划提前在80%处（4mm／2.4°）限速。接近规划界限时，`wait_for_feedback` 重复最后已校验的关节目标而不继续推进；保持输入，反馈跟上后可继续移动。连续等待1秒、真正超过硬界、松Grip、摇杆回中、输入失效，以及跟踪／空间／关节故障，仍进入相应的停止或保持流程。前导界限约束的是目标与实测反馈的差值，不是世界Z总行程。
+
+输入超时仍为200ms，关节限位余量10°，跟踪误差界限5°，正常停稳确认期限2秒。停止期间禁止新的机械臂目标，不追加CANFD位置保持目标；重新接合仍须通过独立新鲜反馈的稳定性检查。
+
+无限时入口使用 `unlimited_motion_budget: true` 和 `motion_budget_s: null`，只取消总运动时长预算。60秒入口采用相同速度、方向和保护，在运动、暂停、切模式之间共用一份预算。到期后停止新目标，但诊断记录继续到操作者退出。两个入口均应先松Grip、等待停稳，再按Ctrl+C结束。
 
 ## 相机与机器人状态记录
 

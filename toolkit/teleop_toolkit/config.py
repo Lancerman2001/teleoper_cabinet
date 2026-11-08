@@ -94,6 +94,9 @@ def validate_config(config, motion=False):
     full_function = config["control"].get("full_function_trial", False)
     if type(full_function) is not bool:
         errors.append("control.full_function_trial 必须为布尔值")
+    speed_experiment = config['control'].get('speed_experiment', False)
+    if type(speed_experiment) is not bool:
+        errors.append('control.speed_experiment 必须为布尔值')
     if full_function is True and speedup is True:
         errors.append("full_function_trial 与 one_shot_speedup_trial 不能同时启用")
     unlimited_budget = config["control"].get("unlimited_motion_budget", False)
@@ -176,12 +179,18 @@ def validate_config(config, motion=False):
     if type(config["control"].get("gripper_enabled")) is not bool:
         errors.append("control.gripper_enabled 必须为布尔值")
     fine = config['control'].get('fine', {})
+    fine_high_speed = False
     if not isinstance(fine, dict):
         errors.append('control.fine 必须为对象')
     else:
-        for key in ('enabled', 'axes_confirmed'):
+        for key in ('enabled', 'axes_confirmed', 'high_speed', 'wait_for_feedback'):
             if type(fine.get(key, False)) is not bool:
                 errors.append(f'control.fine.{key} 必须为布尔值')
+        fine_high_speed = fine.get('high_speed', False) is True
+        # Explicit full-function profiles retain separate fine/coarse caps.
+        # Legacy profiles keep their existing admission and rate limits.
+        fine_linear_cap = .08 if speed_experiment is True else (.06 if fine_high_speed else .04)
+        fine_angular_cap = 30. if speed_experiment is True else 24.
         if fine.get('enabled', False):
             if config['control'].get('backend') != 'joint' or arm_enabled is not True:
                 errors.append('拨杆精调要求joint后端且arm_enabled=true')
@@ -191,18 +200,18 @@ def validate_config(config, motion=False):
                 errors.append('拨杆方向/回中范围尚未只读核对：control.fine.axes_confirmed=false')
         for key, default, low, high in (
                 ('deadzone', .15, .01, .5), ('response_exponent', 2., 1., 4.),
-                ('linear_speed_m_s', .005, .0001, .04 if full_function is True else .01),
-                ('j6_speed_deg_s', 3., .1, 24. if full_function is True else 6.),
+                ('linear_speed_m_s', .005, .0001, fine_linear_cap if full_function is True else .01),
+                ('j6_speed_deg_s', 3., .1, fine_angular_cap if full_function is True else 6.),
                 ('max_position_lead_m', .002, .0001, .005),
                 ('max_orientation_lead_deg', 2., .1, 3.)):
             value = fine.get(key, default)
             if (isinstance(value, bool) or not isinstance(value, (int, float))
                     or not np.isfinite(value) or not low <= value <= high):
                 errors.append(f'control.fine.{key} 数值无效')
-        for key, maximum in (('max_linear_speed_m_s', .04),
-                             ('max_angular_speed_deg_s', 24.),
-                             ('max_joint_velocity_deg_s', 24.),
-                             ('max_joint_step_deg', .48)):
+        for key, maximum in (('max_linear_speed_m_s', fine_linear_cap),
+                             ('max_angular_speed_deg_s', fine_angular_cap),
+                             ('max_joint_velocity_deg_s', 32. if speed_experiment is True else 24.),
+                             ('max_joint_step_deg', .64 if speed_experiment is True else .48)):
             if key not in fine:
                 continue
             if full_function is not True:
@@ -233,6 +242,19 @@ def validate_config(config, motion=False):
                 errors.append(f"full_function_trial 要求 {requirement}")
     full_function_allowed = (full_function is True and speedup is False
                              and all(item[0] for item in full_function_requirements))
+    experiment_budget = config['control'].get('motion_budget_s')
+    experiment_budget_valid = (type(experiment_budget) in (int, float)
+        and np.isfinite(experiment_budget) and 0 < experiment_budget <= 60)
+    unlimited_experiment_valid = (unlimited_budget is True
+        and 'motion_budget_s' in config['control'] and experiment_budget is None)
+    speed_experiment_allowed = (speed_experiment is True and full_function_allowed
+        and verify_before_speedup is True and (
+            unlimited_budget is False and experiment_budget_valid or unlimited_experiment_valid))
+    if speed_experiment is True and not speed_experiment_allowed:
+        errors.append('control.speed_experiment 要求完整全功能试验、verify_stop_before_speedup=true'
+                      '；限时模式需0到60秒的正数预算，无限时模式需显式unlimited_motion_budget=true和motion_budget_s=null')
+    if fine_high_speed and not full_function_allowed:
+        errors.append('control.fine.high_speed 要求完整的 full_function_trial 配置和停稳保护')
     if cold_gripper_only:
         if arm_enabled is not False:
             errors.append("gripper_cold_start_test 要求 control.arm_enabled 为 false")
@@ -343,7 +365,7 @@ def validate_config(config, motion=False):
         # Cartesian/joint rates, workspace and duration remain independently bounded.
         if config["control"].get("backend") != "joint":
             errors.append("受限方向试动必须使用 joint 后端")
-        rate_factor = 2 if (speedup_allowed or full_function_allowed) else 1
+        rate_factor = 3 if speed_experiment_allowed else (2 if (speedup_allowed or full_function_allowed) else 1)
         caps = [("control", "scale_factor", 1.0 if free_workspace_trial else .8),
                 ("safety", "max_linear_speed_m_s", .02 * rate_factor),
                 ("safety", "max_angular_speed_deg_s", 6 * rate_factor),

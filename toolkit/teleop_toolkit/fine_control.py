@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import math
+import time
 
 import numpy as np
 
@@ -176,8 +177,13 @@ class FinePlanner:
                  j6_speed_deg_s=3.0, max_linear_speed_m_s=None,
                  max_angular_speed_deg_s=None, max_joint_velocity_deg_s=None,
                  max_joint_step_deg=None, max_position_lead_m=.002,
-                 max_orientation_lead_deg=2.0, world_up_in_work=(0., 0., 1.)):
+                 max_orientation_lead_deg=2.0, world_up_in_work=(0., 0., 1.),
+                 wait_for_feedback=False):
         self.planner = planner
+        if type(wait_for_feedback) is not bool:
+            raise ValueError('wait_for_feedback must be a boolean')
+        self.wait_for_feedback = wait_for_feedback
+        self.reset_feedback_wait()
         if not callable(fk):
             raise ValueError("Fine control requires a callable forward kinematics provider")
         self.fk = fk
@@ -206,12 +212,19 @@ class FinePlanner:
                                                      "max_orientation_lead_deg"),
                                             planner.max_orientation_lead_deg)
 
-    def _lead_failure(self, pose, measured):
+    def reset_feedback_wait(self):
+        self._feedback_wait_started_ns = None
+        self._feedback_wait_signature = None
+
+    def _lead_failure(self, pose, measured, *, planning=False):
         if not self.planner.enforce_feedback_lead:
             return None
-        if np.linalg.norm(pose.position - measured.position) > self.max_position_lead_m + 1e-12:
+        # Reserve feedback margin before the hard bound. A paused target can
+        # wait for valid feedback; an already exceeded hard bound still stops.
+        margin = .8 if planning and self.wait_for_feedback else 1.
+        if np.linalg.norm(pose.position - measured.position) > self.max_position_lead_m * margin + 1e-12:
             return "position_lead_limit"
-        if angle_between(pose.quaternion, measured.quaternion) > np.deg2rad(self.max_orientation_lead_deg) + 1e-12:
+        if angle_between(pose.quaternion, measured.quaternion) > np.deg2rad(self.max_orientation_lead_deg * margin) + 1e-12:
             return "orientation_lead_limit"
         return None
 
@@ -231,6 +244,19 @@ class FinePlanner:
         return self._lead_failure(p.last_pose, measured)
 
     def plan(self, intent, measured: Pose, joint_deg, dt):
+        if not self.wait_for_feedback:
+            return self._plan_with_limits(intent, measured, joint_deg, dt)
+        intents = _intents(intent)
+        signature = tuple((value.axis, 1 if value.value > 0 else -1) for value in intents)
+        if signature != self._feedback_wait_signature:
+            self.reset_feedback_wait()
+            self._feedback_wait_signature = signature
+        result = self._plan_with_limits(intents, measured, joint_deg, dt)
+        if result.status != 'fine_waiting_for_feedback':
+            self._feedback_wait_started_ns = None
+        return result
+
+    def _plan_with_limits(self, intent, measured, joint_deg, dt):
         if not self._limit_overrides:
             return self._plan(intent, measured, joint_deg, dt)
         # Coarse and fine deliberately share one command state. The control
@@ -245,6 +271,31 @@ class FinePlanner:
         finally:
             for name, value in previous.items():
                 setattr(self.planner, name, value)
+
+    def _wait_for_feedback(self, measured, current, attempts):
+        p = self.planner
+        failure = self._baseline_failure(measured, current)
+        if failure:
+            return p._reject(failure, attempts)
+        if np.any(p.last_joint_deg < p.command_lower) or np.any(p.last_joint_deg > p.command_upper):
+            return p._reject('joint_limit', attempts)
+        actual = self.fk(p.last_joint_deg.copy()).normalized()
+        failure = self._lead_failure(actual, measured)
+        if failure:
+            return p._reject(failure, attempts)
+        if not p.in_workspace(actual) or p.intent_policy == 'bounded' and any(
+                low is not None and value < low or high is not None and value > high
+                for value, (low, high) in zip(actual.position, p.intent_workspace)):
+            return p._reject('workspace_limit', attempts)
+        now = time.monotonic_ns()
+        if self._feedback_wait_started_ns is None:
+            self._feedback_wait_started_ns = now
+        if now - self._feedback_wait_started_ns >= 1_000_000_000:
+            return p._reject('fine_feedback_wait_timeout', attempts)
+        # Reuse the last validated joint target, without advancing any axis.
+        # The runtime's Grip, freshness, stop and SDK gates still apply.
+        return PlanResult(True, 'fine_waiting_for_feedback', p.last_pose,
+                          p.last_joint_deg.copy(), 0., attempts)
 
     def _plan(self, intent, measured: Pose, joint_deg, dt):
         intents = _intents(intent)
@@ -296,7 +347,7 @@ class FinePlanner:
                     for value, (low, high) in zip(target.position, p.intent_workspace)):
                 status = "workspace_limit"
                 continue
-            status = self._lead_failure(target, measured)
+            status = self._lead_failure(target, measured, planning=True)
             if status:
                 continue
             original_backtracks, original_policy = p.backtracks, p.pose_progress_policy
@@ -316,7 +367,7 @@ class FinePlanner:
                 # joint target's FK, then commit one coherent pose/joint pair.
                 try:
                     actual = self.fk(result.joint_deg.copy()).normalized()
-                    status = self._lead_failure(actual, measured)
+                    status = self._lead_failure(actual, measured, planning=True)
                     if not p.in_workspace(actual):
                         status = "workspace_limit"
                     elif np.linalg.norm(actual.position - baseline_fk.position) > self.linear_speed_m_s * dt + 1e-12:
@@ -338,6 +389,8 @@ class FinePlanner:
             # The shared planner already exhausts its bounded IK backtracks.
             # Do not multiply those queries by another outer search on failure.
             break
+        if self.wait_for_feedback and status in ('position_lead_limit', 'orientation_lead_limit'):
+            return self._wait_for_feedback(measured, current, attempts)
         return p._reject(status or "ik_no_solution", attempts)
 
     def _plan_j6(self, intent, measured, current, dt):
@@ -370,7 +423,7 @@ class FinePlanner:
             if not p.in_workspace(candidate):
                 status = "workspace_limit"
                 continue
-            status = self._lead_failure(candidate, measured)
+            status = self._lead_failure(candidate, measured, planning=True)
             if status:
                 continue
             if np.linalg.norm(candidate.position - origin.position) > self.linear_speed_m_s * dt + 1e-12:
@@ -383,4 +436,6 @@ class FinePlanner:
             p.last_pose, p.last_joint_deg = candidate, candidate_joint.copy()
             return PlanResult(True, "accepted" if attempt == 0 else "backtracked",
                               candidate, candidate_joint, fraction, attempt + 1)
+        if self.wait_for_feedback and status in ('position_lead_limit', 'orientation_lead_limit'):
+            return self._wait_for_feedback(measured, current, p.backtracks + 1)
         return p._reject(status or "joint_step_limit", p.backtracks + 1)

@@ -1,6 +1,5 @@
-# Portable example. Copy to an ignored *.local.yaml and review for your site.
-# The controller address is a documentation placeholder; live confirmations are disabled.
-# v1.0.1 retains the existing quadratic joystick response and 2 mm / 2 deg lead.
+# Portable v1.0.1 profile; copy to a site-local configuration before motion.
+# Site confirmations are disabled. Operator OK and the startup stop check remain required.
 robot:
   ip: 192.0.2.1
   port: 8080
@@ -13,11 +12,17 @@ control:
   trial_mode: true
   motion_budget_s: null
   rate_hz: 50
-  scale_factor: 0.8
+  scale_factor: 0.7
   grip_threshold: 0.9
   rotation_deadband_deg: 1.0
   rotation_alpha: 0.25
+  rotation_filter:
+    adaptive: true
+    speed_coefficient: 0.1
+    derivative_cutoff_hz: 1.0
+  refresh_input_after_feedback: true
   gripper_enabled: true
+  gripper_startup_in_teleop: true
   gripper_open: 1000
   gripper_close: 1
   gripper_rate_hz: 10
@@ -25,34 +30,31 @@ control:
   one_shot_free_workspace: true
   one_shot_speedup_trial: false
   verify_grip_stop: true
-  verify_stop_before_speedup: false
+  verify_stop_before_speedup: true
   one_shot_restore_config: config.normal-restore.local.yaml
   fine:
     enabled: true
     axes_confirmed: false
+    high_speed: true
+    wait_for_feedback: true
     deadzone: 0.15
-    response_exponent: 2.0
-    linear_speed_m_s: 0.04
-    j6_speed_deg_s: 12.0
-    max_linear_speed_m_s: 0.04
-    max_angular_speed_deg_s: 12.0
-    max_joint_velocity_deg_s: 16.0
-    max_joint_step_deg: 0.32
-    max_position_lead_m: 0.002
-    max_orientation_lead_deg: 2.0
+    response_exponent: 1.0
+    linear_speed_m_s: 0.08
+    j6_speed_deg_s: 30.0
+    max_linear_speed_m_s: 0.08
+    max_angular_speed_deg_s: 30.0
+    max_joint_velocity_deg_s: 32.0
+    max_joint_step_deg: 0.64
+    max_position_lead_m: 0.005
+    max_orientation_lead_deg: 3.0
     axis_signs:
-      right_x: 1
+      right_x: -1
       right_y: 1
       left_x: -1
       left_y: 1
   full_function_trial: true
   unlimited_motion_budget: true
-  rotation_filter:
-    adaptive: true
-    speed_coefficient: 0.1
-    derivative_cutoff_hz: 1.0
-  refresh_input_after_feedback: true
-  gripper_startup_in_teleop: true
+  speed_experiment: true
 alignment:
   trigger_on: 0.8
   trigger_off: 0.2
@@ -83,10 +85,10 @@ safety:
   startup_timeout_s: 15
   xr_jump_position_m: 0.15
   xr_jump_angle_deg: 60
-  max_linear_speed_m_s: 0.04
-  max_angular_speed_deg_s: 12.0
-  max_joint_velocity_deg_s: 16.0
-  max_joint_step_deg: 0.32
+  max_linear_speed_m_s: 0.06
+  max_angular_speed_deg_s: 18.0
+  max_joint_velocity_deg_s: 24.0
+  max_joint_step_deg: 0.48
   max_joint_tracking_error_deg: 5
   max_position_lead_m: 0.05
   max_orientation_lead_deg: 20
@@ -108,6 +110,9 @@ safety:
   joint_limit_margin_deg: 10
 recording:
   root: ../datasets
+  telemetry:
+    async: true
+    queue_size: 2048
   camera:
     enabled: false
     source: 0
@@ -118,6 +123,7 @@ recording:
     enabled: true
     input_platform: pico4u
     mode: rgb
+    start_hold_ms: 1000
     press_threshold: 0.55
     release_threshold: 0.2
     camera:
@@ -125,7 +131,3 @@ recording:
       height: 480
       fps: 30
       serial: null
-    start_hold_ms: 1000
-  telemetry:
-    async: true
-    queue_size: 2048

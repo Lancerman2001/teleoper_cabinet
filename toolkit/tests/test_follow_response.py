@@ -182,15 +182,17 @@ class RefreshInputTests(unittest.TestCase):
 class FollowProfileTests(unittest.TestCase):
     def test_profile_retains_functions_mapping_and_motion_guards(self):
         config = load_config(ROOT / 'config.full-function.template.yaml')
-        self.assertEqual(config['control']['scale_factor'], .8)
+        self.assertEqual(config['control']['scale_factor'], .7)
         self.assertEqual(config['control']['rate_hz'], 50)
         self.assertTrue(config['control']['fine']['enabled'])
         self.assertTrue(config['control']['gripper_enabled'])
         self.assertTrue(config['recording']['episodes']['enabled'])
         self.assertEqual(config['control']['fine']['axis_signs']['left_x'], -1)
         self.assertEqual(config['safety']['pose_progress_policy'], 'independent')
-        for key, value in dict(max_linear_speed_m_s=.04, max_angular_speed_deg_s=12.,
-                max_joint_velocity_deg_s=16., max_joint_step_deg=.32,
+        self.assertEqual(config['control']['fine']['axis_signs']['right_x'], -1)
+        self.assertTrue(config['control']['fine']['wait_for_feedback'])
+        for key, value in dict(max_linear_speed_m_s=.06, max_angular_speed_deg_s=18.,
+                max_joint_velocity_deg_s=24., max_joint_step_deg=.48,
                 max_joint_tracking_error_deg=5, joint_limit_margin_deg=10,
                 stop_confirmation_timeout_s=2., xr_timeout_ms=200).items():
             self.assertEqual(config['safety'][key], value)

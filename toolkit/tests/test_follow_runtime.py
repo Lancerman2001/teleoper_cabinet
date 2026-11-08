@@ -79,7 +79,7 @@ class SlowFeedbackRobot(FullLoopRobot):
 class FollowRuntimeTests(unittest.TestCase):
     def exercise(self, *, release_at=None, loss_at=None, fine=False, recording_fault=False,
                  release_during_at=None, short_y=False, read_delay=.008):
-        config = simulated_full_profile()
+        config = simulated_full_profile(legacy_rates=True)
         clock = VirtualClock()
         robot = SlowFeedbackRobot(clock, config['robot'])
         robot.read_delay = read_delay

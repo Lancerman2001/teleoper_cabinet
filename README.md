@@ -8,12 +8,14 @@ Relative Cartesian teleoperation for a six-axis RealMan arm, optional joystick f
 
 ## Versions and downloads
 
-**Current release: [v1.0.1](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.1)**. The repository's [Latest release](https://github.com/Lancerman2001/teleoper_cabinet/releases/latest) points to the current published version. Downloads require access to this private repository.
+**Current official release: [v1.0.1](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.1)**. The repository's [Latest release](https://github.com/Lancerman2001/teleoper_cabinet/releases/latest) points to the current published version. Downloads require access to this private repository.
 
 | Version | Download | Changes |
 |---|---|---|
-| **v1.0.1 — Latest** | [Source ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.1/teleoper_cabinet-1.0.1.zip) | Following response, timestamp alignment, deliberate recording start, integrated gripper preparation |
+| **v1.0.1 — Latest** | [Source ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.1/teleoper_cabinet-1.0.1.zip) | Confirmed speed profiles, continuous World Z, reversed J6 mapping, unlimited and 60 s entries |
 | v1.0.0 | [Original source ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.0/teleoper_cabinet-1.0.0.zip) · [Release](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.0) | Original published baseline, preserved at its existing commit |
+
+The official ZIP defaults to **no total motion-duration limit** and also includes the optional 60 s profile. The earlier v1.0.1 snapshot is archived as [v1.0.1-preview.1](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.1-preview.1); v1.0.0 remains unchanged.
 
 See [CHANGELOG.md](CHANGELOG.md) for changes and validation limits. Release tags are fixed snapshots; the main branch may change later.
 
@@ -83,6 +85,8 @@ Copy the templates before entering any site details. Files ending in `.local.yam
 cp toolkit/config.yaml toolkit/config.local.yaml
 cp toolkit/config.normal-restore.yaml toolkit/config.normal-restore.local.yaml
 cp toolkit/config.full-function.template.yaml toolkit/config.full-function.local.yaml
+cp toolkit/config.full-function.unlimited.yaml toolkit/config.full-function.unlimited.local.yaml
+cp toolkit/config.full-function.60s.yaml toolkit/config.full-function.60s.local.yaml
 cp toolkit/config.gripper-startup-ab.yaml toolkit/config.gripper-startup-ab.local.yaml
 cp toolkit/config.recording-d435.yaml toolkit/config.recording-d435.local.yaml
 ```
@@ -91,7 +95,9 @@ cp toolkit/config.recording-d435.yaml toolkit/config.recording-d435.local.yaml
 |---|---|
 | `config.yaml` | General control configuration; motion is blocked until site checks are complete |
 | `config.normal-restore.yaml` | Non-one-shot recovery profile referenced by a full-function local configuration |
-| `config.full-function.template.yaml` | Coarse control, joystick fine control, gripper, and episode recording |
+| `config.full-function.template.yaml` | Default full-function profile, with no total motion-duration limit |
+| `config.full-function.unlimited.yaml` | Explicit unlimited-duration entry, with the same startup and stop checks |
+| `config.full-function.60s.yaml` | Same control parameters, with a 60 s budget starting at the first Grip motion |
 | `config.gripper-startup-ab.yaml` | Gripper-only cold-start procedure; all arm control is disabled |
 | `config.recording-d435.yaml` | Camera recording with read-only robot feedback |
 
@@ -150,6 +156,17 @@ After completing the local checks:
 
 `--prepare-only` uses the same live-configuration validation, so it also requires completed site confirmations. It does not initialize hardware or consume the profile.
 
+Choose an explicit entry after configuring its local profile. `full_test.sh` uses the unlimited template by default. The wrappers do not silently select or confirm a local configuration; pass its path as shown.
+
+```bash
+# Unlimited total duration; startup admission and stop protections remain enabled.
+./teleop_unlimited.sh --template "$PWD/toolkit/config.full-function.unlimited.local.yaml" --prepare-only
+./teleop_unlimited.sh --template "$PWD/toolkit/config.full-function.unlimited.local.yaml"
+
+# Optional 60-second motion budget, including pauses and mode switches.
+./teleop_60s.sh --template "$PWD/toolkit/config.full-function.60s.local.yaml"
+```
+
 Each run creates a unique configuration under `toolkit/runs/` and a terminal log under `logs/`. One-shot consumption markers prevent reuse of an already claimed profile. Keep a profile and its marker together; use the launcher again rather than deleting a marker. Concurrent launches through the same output directory are rejected by a process lock.
 
 Release all controls when prompted. In coarse mode, press and release the right Trigger to align, then hold the right **side Grip** to move. The front Trigger is not the motion permit. Finish a session by releasing the right Grip, waiting for stopping confirmation, then pressing Ctrl+C. Stop and investigate any feedback, stopping, or SDK error before resuming.
@@ -171,7 +188,7 @@ It uses that local profile's features and budget; it does not automatically enab
 | Right Grip released | Stop the arm and end the current motion segment |
 | Right A / B | Open / close the gripper, independent of alignment and Grip after fresh inputs are armed |
 | Left physical Y | Switch coarse/fine mode while Grip and Trigger are released, both sticks are centered, and the stop gate is clear |
-| Right stick left / right, fine mode | Positive J6 / negative J6; counterclockwise / clockwise when looking from the gripper front toward the arm |
+| Right stick left / right, fine mode | Negative J6 / positive J6; verify the apparent clockwise direction from your operating viewpoint |
 | Right stick up / down, fine mode | Current Arm_Tip +Z / -Z |
 | Left stick left / right, fine mode | Current Arm_Tip -Y / +Y in the supplied sign convention; verify locally |
 | Left stick up / down, fine mode | World +Z / -Z, transformed into the active work frame |
@@ -185,20 +202,24 @@ Stick center requests a stop. Fine-mode re-engagement with Grip held requires st
 
 ## Motion limits and stopping
 
-The full-function template matches the coarse and fine **command speed limits**:
+The formal profiles use these **command limits**:
 
-| Limit | Coarse | Fine |
+| Limit | Coarse following | Joystick mode |
 |---|---:|---:|
-| Cartesian translation | 40 mm/s | 40 mm/s |
-| Cartesian orientation / J6 request | 12 deg/s | 12 deg/s |
-| Each joint | 16 deg/s | 16 deg/s |
-| Joint step at 50 Hz | 0.32 deg | 0.32 deg |
+| Cartesian translation | 60 mm/s | 80 mm/s |
+| Cartesian orientation / J6 request | 18 deg/s | 30 deg/s |
+| Each joint | 24 deg/s | 32 deg/s |
+| Joint step at 50 Hz | 0.48 deg | 0.64 deg |
 
-Configure coarse limits in `safety`; fine requests and optional overrides are under `control.fine`. Fine input uses a 0.15 deadzone and a quadratic response, with 2 mm / 2 deg command lead. A small stick deflection, IK backtracking, or feedback constraints can produce lower actual speed. These are software command limits, not manufacturer maxima or certified physical instantaneous limits.
+Translation gain is 0.7. Joystick input has a 0.15 deadzone and a linear response. Each stick selects one component; both sticks can combine. Configure coarse limits in `safety` and joystick limits in `control.fine`. IK, feedback and joint constraints can reduce actual speed.
 
-Input timeout is 200 ms. The full-function trial preserves a 10 deg joint-limit margin, 5 deg joint tracking-error bound, and a **2 s stop-confirmation deadline**. Stopping inhibits further arm targets and does not append CANFD position-hold targets. An SDK success alone is insufficient: independent feedback samples must meet the stable-window and freshness checks before rearm. The stable-window threshold is not a bound on total post-release drift.
+Each motion-enabled launch first limits following to 20 mm/s, 6 deg/s and a 10 mm / 1 deg requested range. Establish alignment with right Trigger, make a small right-Grip motion, then release Grip. A matching fresh stop must be confirmed within 1 s with at most 1 deg of joint-feedback drift. Only a later real Grip release unlocks the configured rates and joystick mode. A failed startup check ends the run; it does not loosen the existing 2 s stopping deadline. These are software diagnostic conditions, not certified physical stopping limits.
 
-The full-function profile has no total-duration timeout. Changing this budget does not disable tracking, joint-limit, input, or stop checks. The non-one-shot/general profile has its own configured budget. This software does not implement obstacle avoidance or guarantee zero stopping overshoot.
+Joystick command lead has a hard bound of 5 mm / 3 deg. Planning starts limiting at 80% of that bound (4 mm / 2.4 deg). Near the planning bound, `wait_for_feedback` repeats the last validated joint target without advancing it; held input resumes movement after feedback catches up. Continuous waiting for 1 s, an exceeded hard bound, Grip release, neutral input, invalid input, tracking, workspace or joint failures still invoke the corresponding stop/hold path. The lead bound is a target-to-feedback difference, not a total World Z travel limit.
+
+Input timeout remains 200 ms, the joint-limit margin 10 deg, the tracking-error bound 5 deg, and the normal stop-confirmation deadline 2 s. Stop handling inhibits further arm targets and does not append CANFD position-hold targets. Independent fresh feedback must pass the stability checks before rearm.
+
+The unlimited entry has `unlimited_motion_budget: true` and `motion_budget_s: null`; it removes only the total-duration budget. The 60 s entry has the same rates, directions and protections, with one budget shared across motion, pauses and mode switches. On expiry it stops new targets but keeps recording diagnostics until the operator exits. Release Grip, wait for stopping confirmation, then press Ctrl+C to finish either entry.
 
 ## Camera and robot-state recording
 

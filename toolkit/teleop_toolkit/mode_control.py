@@ -39,8 +39,10 @@ class ModeControlEngine(ControlEngine):
             max_joint_step_deg=self.options.get('max_joint_step_deg'),
             max_position_lead_m=self.options.get('max_position_lead_m', .002),
             max_orientation_lead_deg=self.options.get('max_orientation_lead_deg', 2.),
-            world_up_in_work=world_up)
+            world_up_in_work=world_up,
+            wait_for_feedback=self.options.get('wait_for_feedback', False))
         self.control_mode = 'coarse'
+        self.speed_gate = None
         self.motion_controls = None
         self.fine_intents = ()
         self.stop_blocked = False
@@ -55,8 +57,11 @@ class ModeControlEngine(ControlEngine):
 
     def set_stop_blocked(self, blocked):
         self.stop_blocked = bool(blocked)
+        if self.stop_blocked:
+            self.fine_planner.reset_feedback_wait()
 
     def invalidate(self, reason, now_ns=None):
+        self.fine_planner.reset_feedback_wait()
         self._motion_armed = False
         self._previous_y = True
         self._wait_neutral = True
@@ -112,6 +117,12 @@ class ModeControlEngine(ControlEngine):
         return True, fresh, edge, neutral, intents
 
     def _switch(self, mode, snapshot, decision):
+        if mode == 'fine' and self.speed_gate is not None and self.speed_gate.stage != 'faster':
+            decision.status = 'speedup_stop_check_required'
+            decision.events.append({'event': 'control_mode_switch_ignored',
+                                    'reason': 'speedup_stop_check_required'})
+            return decision
+        self.fine_planner.reset_feedback_wait()
         self.control_mode = mode
         self.mapper.invalidate()
         self.trigger_down = True
@@ -193,6 +204,7 @@ class ModeControlEngine(ControlEngine):
             self.fine_intents = ()
             decision.state, decision.status = 'READY', 'awaiting_stop_confirmation'
         elif not grip:
+            self.fine_planner.reset_feedback_wait()
             decision.state, decision.status = 'READY', 'grip_released'
             decision.request_stop = self.state == 'ACTIVE'
             self._fine_active = False
@@ -205,6 +217,7 @@ class ModeControlEngine(ControlEngine):
         elif not fresh:
             decision.status = 'awaiting_new_sample'
         elif neutral:
+            self.fine_planner.reset_feedback_wait()
             decision.state, decision.status = 'READY', 'fine_stick_neutral'
             decision.request_stop = self.state == 'ACTIVE'
             self._fine_active = False
@@ -215,6 +228,7 @@ class ModeControlEngine(ControlEngine):
             decision.state, decision.status = 'READY', 'fine_center_sticks'
         else:
             if not self._fine_active:
+                self.fine_planner.reset_feedback_wait()
                 self.planner.reset(snapshot.pose, snapshot.joint_deg)
                 self.segment_id += 1
                 self._fine_active = True

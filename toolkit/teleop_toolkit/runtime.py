@@ -165,12 +165,15 @@ def console_status(state, status, *, control_mode='coarse'):
         "robot_read_exceeded_xr_deadline": "反馈读取过慢，请重新对齐",
         "processing_deadline_exceeded": "计算耗时超过输入期限，请重新对齐",
         "motion_budget_exhausted": "本轮运动时间已用完，已保持并继续记录，请输入结束收尾",
+        "speedup_stop_check_required": "先以跟随模式小幅移动并松Grip，通过本轮试停后才能进入精调和高档",
         "gripper_only_mode": "夹爪独立控制：A 打开、B 闭合，机械臂目标已禁用",
         "awaiting_stop_confirmation": "正在确认停稳，暂不重新接合机械臂",
         "release_grip_after_stop": "已确认停稳，请真正松开 Grip 后再接合",
         "fine_ready": "拨杆精调就绪：按住右Grip后拨动摇杆",
         "fine_center_sticks": "请将双杆回中，再拨动所需方向",
         "fine_stick_neutral": "拨杆已回中，保持当前状态",
+        "fine_waiting_for_feedback": "等待机械臂反馈跟上，暂不推进目标",
+        "fine_feedback_wait_timeout": "机械臂持续未跟上目标，已保持，请松Grip检查",
         "fine_input_unavailable": "拨杆输入不可用，请松开Grip并将双杆回中",
         "awaiting_fresh_stop_proof": "停稳证明已过期，保持并重新采集反馈",
     }
@@ -514,15 +517,22 @@ def run_live(config, *, enable_motion=False, seconds=None):
                                       dict(config["safety"], control_rate_hz=config["control"]["rate_hz"]),
                                       enforce_feedback_lead=enable_motion)
         joint_limit_margin_deg = planner.joint_limit_margin_deg
-        speedup = StopValidatedPlanner(planner) if (
-            enable_motion and config['control'].get('one_shot_speedup_trial', False)) else None
-        if speedup is not None:
-            planner = speedup
+        speed_experiment = config['control'].get('speed_experiment', False)
+        speedup = StopValidatedPlanner(planner, strict_stop=speed_experiment) if (
+            enable_motion and (config['control'].get('one_shot_speedup_trial', False)
+                               or speed_experiment)) else None
         if fine_enabled:
             from .mode_control import ModeControlEngine, refreshed_motion_controls
             engine = ModeControlEngine(config, planner, robot.fk, work_frame=work)
+            # Fine planning shares the base command state. Coarse planning goes
+            # through the low-speed gate; fine mode stays blocked until unlock.
+            if speedup is not None:
+                engine.planner = speedup
+                engine.speed_gate = speedup
         else:
-            engine = ControlEngine(config, planner)
+            engine = ControlEngine(config, speedup if speedup is not None else planner)
+        if speedup is not None:
+            planner = speedup
         recorder = SessionRecorder(config["recording"]["root"],
                                    {"simulation": False, "dry_run": not enable_motion, "config": config,
                                     "device_info": metadata, "feedback_lead_protection": enable_motion,
@@ -530,6 +540,7 @@ def run_live(config, *, enable_motion=False, seconds=None):
                                     "one_shot": one_shot_metadata,
                                     "verify_grip_stop": stop_monitor is not None,
                                     "speedup_requires_observed_grip_stop": speedup is not None,
+                                    "speed_experiment": bool(speed_experiment),
                                     "motion_budget_s": budget.seconds if enable_motion else None,
                                     "motion_budget_unlimited": bool(enable_motion and unlimited_budget),
                                     "joint_limit_margin_deg": joint_limit_margin_deg}, config["recording"]["camera"],
@@ -557,6 +568,9 @@ def run_live(config, *, enable_motion=False, seconds=None):
             engine.invalidate('gripper_startup_complete')
         print(f"记录目录：{recorder.path}")
         print("模式：真实运动" if enable_motion else "模式：只读干运行，arm_tx=0 / gripper_tx=0")
+        if speed_experiment and enable_motion:
+            print('启动试停：先以20mm/s、6°/s在10mm／1°目标范围内试动并松Grip。'
+                  '停稳须≤1秒且反馈漂移≤1°，未通过则本轮结束；通过并真实松Grip后解锁高档。', flush=True)
         started = last_print = time.monotonic()
         camera_started_ns = time.monotonic_ns()
         ever_ready = False
@@ -579,6 +593,10 @@ def run_live(config, *, enable_motion=False, seconds=None):
             if speedup is not None:
                 for event in speedup.stop_events(events):
                     recorder.event(event)
+                    if event['event'] == 'speedup_stop_check_failed':
+                        raise RuntimeError('Speed experiment stop check failed: ' + event['reason']
+                            + '; elapsed_ms=' + str(event['stop_elapsed_ms'])
+                            + '; joint_drift_deg=' + str(event['max_joint_drift_deg']))
                     print('小幅松Grip停止检查已通过；松开后再次按Grip进入提速档。', flush=True)
 
         while seconds is None or time.monotonic() - started < seconds:
@@ -702,6 +720,8 @@ def run_live(config, *, enable_motion=False, seconds=None):
                         and (stop_gate is None or not stop_gate.blocked)):
                     for event in speedup.observe_grip(frame.right_grip < config['control']['grip_threshold']):
                         recorder.event(event)
+                        if speed_experiment:
+                            print('高档已解锁；可继续跟随，或松Grip、摇杆回中后按左Y进入精调。', flush=True)
             budget.start(decision, time.monotonic_ns())
             timing["input_read_completed_ns"] = input_read_ns if frame is not None else None
             timing["decision_finished_ns"] = time.monotonic_ns()

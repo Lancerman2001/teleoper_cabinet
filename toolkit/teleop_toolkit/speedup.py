@@ -6,6 +6,7 @@ Grip release after a transmitted target can admit the faster rates. This is
 a diagnostic gate, not a certification of physical stopping performance.
 """
 from dataclasses import replace
+import math
 
 import numpy as np
 
@@ -20,8 +21,12 @@ class StopValidatedPlanner:
         'max_joint_step_deg': .16,
     }
 
-    def __init__(self, planner):
+    def __init__(self, planner, *, strict_stop=False):
+        if type(strict_stop) is not bool:
+            raise ValueError('strict_stop must be a boolean')
         self.planner = planner
+        self.strict_stop = strict_stop
+        self.failure = None
         self.faster_rates = {key: getattr(planner, key) for key in self.RATE_CAPS}
         for key, maximum in self.RATE_CAPS.items():
             setattr(planner, key, min(getattr(planner, key), maximum))
@@ -36,6 +41,8 @@ class StopValidatedPlanner:
         self.motion_sent = False
 
     def plan(self, requested, measured, joints, dt):
+        if self.failure is not None:
+            return self.planner._reject('speedup_stop_check_failed')
         limits = []
         if self.stage != 'faster':
             if self.anchor is None:
@@ -76,6 +83,17 @@ class StopValidatedPlanner:
                     and self.stage == 'verify_grip_stop'):
                 self.stage = 'release_before_faster'
                 self.expected_stop_ns = None
+                if self.strict_stop:
+                    elapsed, drift = event.get('elapsed_ms'), event.get('max_joint_drift_deg')
+                    valid = all(type(v) in (int, float) and math.isfinite(v) and v >= 0
+                                for v in (elapsed, drift))
+                    if not valid or elapsed > 1000. or drift > 1.:
+                        self.stage = 'failed'
+                        self.failure = ('invalid_stop_evidence' if not valid else
+                            'stop_too_slow' if elapsed > 1000. else 'stop_drift_too_large')
+                        return [{'event': 'speedup_stop_check_failed', 'reason': self.failure,
+                            'stop_elapsed_ms': elapsed, 'max_joint_drift_deg': drift,
+                            'required_max_elapsed_ms': 1000., 'required_max_joint_drift_deg': 1.}]
                 return [{'event': 'speedup_stop_check_passed',
                          'stop_elapsed_ms': event['elapsed_ms'],
                          'next_action': 'release_grip_then_reengage',

@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIGS = {
     'config.yaml', 'config.normal-restore.yaml', 'config.full-function.template.yaml',
     'config.gripper-startup-ab.yaml', 'config.recording-d435.yaml',
+    'config.full-function.unlimited.yaml', 'config.full-function.60s.yaml',
 }
 DOC_PAIRS = {
     'README.md': 'README-ZH.md',
@@ -30,6 +31,7 @@ FILES = {
     '.env.example', '.gitattributes', '.gitignore', 'README.md', 'THIRD_PARTY_NOTICES.md',
     'requirements.txt', 'teleop.sh', 'full_test.sh', 'gripper_ab.sh', 'record_d435.sh',
     'run_in_env.sh', 'docs/ENVIRONMENT.md', 'docs/VALIDATION.md',
+    'teleop_unlimited.sh', 'teleop_60s.sh',
     'notices/XRoboToolkit-Sample-LICENSE.txt', 'scripts/check_release.py',
     'toolkit/tests/fixtures/controller_dh.json',
     'toolkit/tests/fixtures/synthetic_stop_feedback.json',
