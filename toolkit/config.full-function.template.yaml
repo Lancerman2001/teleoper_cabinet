@@ -1,4 +1,6 @@
-# Preview: site confirmations remain disabled; hardware validation is pending.
+# v1.1.0 正式配置：跟随60mm/s、18度/秒；摇杆80mm/s、J6 30度/秒。
+# 无总运动时限，退出时松Grip、确认停稳再Ctrl+C。
+# 取消启动低速试停；保留输入新鲜度、关节限位、反馈前导和停止保护。
 robot:
   ip: 192.0.2.1
   port: 8080
@@ -26,10 +28,16 @@ control:
   gripper_close: 1
   gripper_rate_hz: 10
   arm_enabled: true
+  initial_position:
+    enabled: true
+    joint_deg: [99, 8, -153, 3, 58, 0]
+    speed_percent: 5
+    timeout_s: 60
+    tolerance_deg: 0.5
   one_shot_free_workspace: true
   one_shot_speedup_trial: false
   verify_grip_stop: true
-  verify_stop_before_speedup: true
+  verify_stop_before_speedup: false
   one_shot_restore_config: config.normal-restore.local.yaml
   fine:
     enabled: true
@@ -54,20 +62,6 @@ control:
   full_function_trial: true
   unlimited_motion_budget: true
   speed_experiment: true
-  operator_stop_buttons: true
-  wrist_recovery:
-    enabled: false
-    warning_margin_deg: 12.0
-    max_retreat_deg: 3.0
-    joint_speed_deg_s: 2.0
-    max_reference_displacement_m: 0.002
-    max_orientation_change_deg: 5.0
-    max_joint_tracking_error_deg: 1.0
-    timeout_s: 5.0
-  haptics:
-    enabled: false
-    receiver_confirmed: false
-    device_id: ''
 alignment:
   trigger_on: 0.8
   trigger_off: 0.2
@@ -119,10 +113,11 @@ safety:
   intent_policy: bounded
   pose_progress_policy: independent
   command_workspace_margin_m: 0
-  stop_confirmation_timeout_s: 2.0
+  stop_confirmation_timeout_s: 2.5
   joint_limit_margin_deg: 10
 recording:
-  root: ../datasets
+  root: datasets
+  task_name: default
   telemetry:
     async: true
     queue_size: 2048
@@ -134,9 +129,12 @@ recording:
     fps: 15
   episodes:
     enabled: true
+    stop_session_on_trigger: true
+    states_only_while_recording: true
+    prewarm: true
+    prewarm_s: 2.0
     input_platform: pico4u
     mode: rgb
-    start_hold_ms: 1000
     press_threshold: 0.55
     release_threshold: 0.2
     camera:

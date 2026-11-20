@@ -1,5 +1,6 @@
-# Portable example. Copy to an ignored *.local.yaml and review for your site.
-# The controller address is a documentation placeholder; live confirmations are disabled.
+# Dedicated read-only robot feedback + single-D435 episode recording.
+# PICO4U via the existing XRoboToolkit adapter; physical left-button readback is pending.
+# Left Trigger toggles START / STOP+SAVE; X cycles mode only while IDLE.
 robot:
   ip: 192.0.2.1
   port: 8080
@@ -68,7 +69,8 @@ safety:
       max: null
   intent_policy: bounded
 recording:
-  root: ../datasets
+  root: datasets
+  task_name: default
   camera:
     enabled: false
     source: 0
@@ -76,8 +78,9 @@ recording:
     height: 480
     fps: 15
   episodes:
-    start_hold_ms: 1000
     enabled: true
+    stop_session_on_trigger: true
+    states_only_while_recording: true
     input_platform: pico4u
     mode: rgb
     queue_size: 256

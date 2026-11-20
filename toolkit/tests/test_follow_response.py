@@ -194,7 +194,7 @@ class FollowProfileTests(unittest.TestCase):
         for key, value in dict(max_linear_speed_m_s=.06, max_angular_speed_deg_s=18.,
                 max_joint_velocity_deg_s=24., max_joint_step_deg=.48,
                 max_joint_tracking_error_deg=5, joint_limit_margin_deg=10,
-                stop_confirmation_timeout_s=2., xr_timeout_ms=200).items():
+                stop_confirmation_timeout_s=2.5, xr_timeout_ms=200).items():
             self.assertEqual(config['safety'][key], value)
 
     def test_invalid_filter_and_telemetry_values_are_rejected(self):

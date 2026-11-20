@@ -1,5 +1,3 @@
-# Portable example. Copy to an ignored *.local.yaml and review for your site.
-# The controller address is a documentation placeholder; live confirmations are disabled.
 robot:
   ip: 192.0.2.1
   port: 8080
@@ -29,26 +27,8 @@ control:
 alignment:
   trigger_on: 0.8
   trigger_off: 0.2
-  xr_axis_convention:
-  - - 1
-    - 0
-    - 0
-  - - 0
-    - 1
-    - 0
-  - - 0
-    - 0
-    - 1
-  tool_axes_in_controller:
-  - - 1
-    - 0
-    - 0
-  - - 0
-    - -1
-    - 0
-  - - 0
-    - 0
-    - -1
+  xr_axis_convention: [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+  tool_axes_in_controller: [[1, 0, 0], [0, -1, 0], [0, 0, -1]]
 safety:
   axes_confirmed: false
   emergency_stop_confirmed: false
@@ -65,17 +45,11 @@ safety:
   max_orientation_lead_deg: 20
   ik_backtrack_steps: 5
   workspace:
-    x:
-      min: null
-      max: null
-    y:
-      min: null
-      max: null
-    z:
-      min: null
-      max: null
+    x: {min: null, max: null}
+    y: {min: null, max: null}
+    z: {min: null, max: null}
 recording:
-  root: ../datasets
+  root: datasets
   camera:
     enabled: false
     source: 0

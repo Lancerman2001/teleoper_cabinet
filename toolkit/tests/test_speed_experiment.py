@@ -70,8 +70,8 @@ class ExperimentConfigTests(unittest.TestCase):
             with self.subTest(flag=flag), self.assertRaises(ValueError):
                 validate_config(config, motion=True)
 
-    def test_gate_and_finite_budget_cannot_be_removed(self):
-        for key, value in (('speed_experiment', 'true'), ('verify_stop_before_speedup', False),
+    def test_motion_guards_and_finite_budget_cannot_be_removed(self):
+        for key, value in (('speed_experiment', 'true'),
                            ('verify_grip_stop', False), ('unlimited_motion_budget', True),
                            ('full_function_trial', False), ('motion_budget_s', 60.001),
                            ('motion_budget_s', None), ('motion_budget_s', True),
@@ -79,6 +79,23 @@ class ExperimentConfigTests(unittest.TestCase):
             config = experiment_profile()
             config['control'][key] = value
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                validate_config(config, motion=True)
+
+    def test_startup_check_is_an_explicit_boolean_option(self):
+        for enabled in (False, True):
+            config = experiment_profile()
+            config['control']['verify_stop_before_speedup'] = enabled
+            before = deepcopy(config)
+            validate_config(config, motion=True)
+            self.assertEqual(config, before)
+            self.assertTrue(config['control']['verify_grip_stop'])
+        for invalid in (None, 0, 'false', 'missing'):
+            config = experiment_profile()
+            if invalid == 'missing':
+                config['control'].pop('verify_stop_before_speedup')
+            else:
+                config['control']['verify_stop_before_speedup'] = invalid
+            with self.subTest(value=invalid), self.assertRaises(ValueError):
                 validate_config(config, motion=True)
 
     def test_candidate_rates_and_feedback_bounds_are_still_hard_caps(self):
@@ -139,7 +156,7 @@ class StrictStopExperimentTests(unittest.TestCase):
         self.assertEqual(planner.max_angular_speed_deg_s, 18.)
 
     def test_slow_drifting_or_incomplete_stop_evidence_cannot_unlock(self):
-        for changes in ({'elapsed_ms': 1000.01}, {'max_joint_drift_deg': 1.001},
+        for changes in ({'elapsed_ms': 1500.01}, {'max_joint_drift_deg': 1.001},
                         {'max_joint_drift_deg': None}, {'elapsed_ms': float('nan')},
                         {'elapsed_ms': True}):
             _, planner, gate, measured = make_gate()
@@ -154,6 +171,19 @@ class StrictStopExperimentTests(unittest.TestCase):
             self.assertFalse(result.accepted)
             np.testing.assert_array_equal(planner.last_joint_deg, previous)
             self.assertEqual(planner.max_linear_speed_m_s, .02)
+
+    def test_stop_up_to_one_point_five_seconds_passes_but_still_requires_release(self):
+        for elapsed in (1051.928627, 1499.99, 1500.):
+            with self.subTest(elapsed_ms=elapsed):
+                _, planner, gate, measured = make_gate()
+                admit_motion(gate, measured)
+                evidence = dict(stop_event(), elapsed_ms=elapsed, max_joint_drift_deg=.441)
+                self.assertEqual(gate.stop_events([evidence])[0]['event'],
+                                 'speedup_stop_check_passed')
+                self.assertEqual(gate.stage, 'release_before_faster')
+                self.assertEqual(gate.observe_grip(False), [])
+                self.assertEqual(planner.max_linear_speed_m_s, .02)
+                self.assertEqual(gate.observe_grip(True)[0]['event'], 'speedup_rates_enabled')
 
     def test_old_or_idle_stop_cannot_admit_this_experiment(self):
         _, _, gate, measured = make_gate()

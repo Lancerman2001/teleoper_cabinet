@@ -18,6 +18,7 @@ import numpy as np
 
 from .math3d import Pose, angle_between, pose_from_controller
 from .errors import RearmEvidenceExpired
+from .stop_monitor import MAX_STOP_CONFIRMATION_TIMEOUT_S
 
 
 class InputUnavailable(ValueError):
@@ -193,57 +194,6 @@ class XrSource:
             result["pc_read_finished_ns"] = received
         return result
 
-    def read_operator_controls(self) -> dict:
-        """Read stop buttons independently of controller pose and recording.
-
-        All required getters must exist. Missing/invalid input is reported as
-        unavailable, never silently converted into released stop buttons.
-        """
-        if not self.connected:
-            raise RuntimeError('XR source is not connected')
-        result = dict(valid=False, timestamp_ns=0, pc_read_ns=0)
-        try:
-            for attempt in range(3):
-                before = self._sdk.get_time_stamp_ns()
-                analogue = dict(grip=self._sdk.get_right_grip(), trigger=self._sdk.get_right_trigger())
-                buttons = dict(left_click=self._sdk.get_left_axis_click(),
-                    right_click=self._sdk.get_right_axis_click(), a=self._sdk.get_A_button(),
-                    b=self._sdk.get_B_button(), y=self._sdk.get_Y_button())
-                axes = dict(right_axis=self._sdk.get_right_axis(), left_axis=self._sdk.get_left_axis())
-                after = self._sdk.get_time_stamp_ns()
-                for stamp in (before, after):
-                    if (isinstance(stamp, (bool, np.bool_))
-                            or not isinstance(stamp, (int, np.integer)) or stamp <= 0):
-                        raise ValueError('Operator SDK timestamp must be a positive integer')
-                if after < before:
-                    raise ValueError('Operator SDK timestamp regressed')
-                for key, value in analogue.items():
-                    if (isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.integer, np.floating))
-                            or not np.isfinite(value) or not 0 <= value <= 1):
-                        raise ValueError('Invalid operator Grip/Trigger')
-                    analogue[key] = float(value)
-                for key, value in buttons.items():
-                    if not isinstance(value, (bool, np.bool_, int, np.integer)) or value not in (0, 1):
-                        raise ValueError('Invalid operator button')
-                    buttons[key] = bool(value)
-                for key, value in axes.items():
-                    if (np.asarray(value).shape != (2,) or any(isinstance(v, (bool, np.bool_))
-                            or not isinstance(v, (int, float, np.integer, np.floating))
-                            or not np.isfinite(v) or not -1 <= v <= 1 for v in value)):
-                        raise ValueError('Invalid operator stick')
-                    axes[key] = [float(v) for v in value]
-                if before != after:
-                    if attempt == 2:
-                        raise ValueError('SDK timestamp changed during operator controls read')
-                    continue
-                result.update(valid=True, timestamp_ns=int(after), **analogue, **buttons, **axes)
-                break
-        except Exception as exc:
-            result['error'] = f'{type(exc).__name__}: {exc}'
-        finally:
-            result['pc_read_ns'] = time.monotonic_ns()
-        return result
-
     def read_motion_controls(self) -> dict:
         """Read optional fine-control axes without altering the pose input path.
 
@@ -327,8 +277,8 @@ class RealManBackend:
         if (isinstance(stop_confirmation_timeout_s, bool)
                 or not isinstance(stop_confirmation_timeout_s, (int, float))
                 or not np.isfinite(stop_confirmation_timeout_s)
-                or not .12 < stop_confirmation_timeout_s <= 2):
-            raise ValueError("stop_confirmation_timeout_s must be >0.12 and <=2 seconds")
+                or not .12 < stop_confirmation_timeout_s <= MAX_STOP_CONFIRMATION_TIMEOUT_S):
+            raise ValueError("stop_confirmation_timeout_s must be >0.12 and <=2.5 seconds")
         self.stop_confirmation_timeout_s = float(stop_confirmation_timeout_s)
         self.config = dict(robot_config)
         if self.config.get("model", "RML63III-6FB") != "RML63III-6FB":
@@ -723,6 +673,34 @@ class RealManBackend:
         code = self.arm.rm_movej_canfd(joints.tolist(), follow=False, expand=0, trajectory_mode=0, radio=0)
         if code != 0:
             raise RuntimeError(f"rm_movej_canfd failed: SDK return code {code}")
+
+    def trajectory_idle(self) -> bool:
+        self._require_connected()
+        result = self.arm.rm_get_arm_current_trajectory()
+        if (not isinstance(result, dict) or result.get('return_code') != 0
+                or type(result.get('trajectory_type')) is not int
+                or result['trajectory_type'] not in (0, 1, 2, 3, 4)):
+            raise RuntimeError(f'rm_get_arm_current_trajectory failed: {result!r}')
+        return result['trajectory_type'] == 0
+
+    def move_initial_joints(self, joint_deg, *, speed_percent=5, margin_deg=10):
+        """Submit one unblended MoveJ; the caller polls arrival and can stop it."""
+        self._require_motion()
+        if self._arm_stop_latched:
+            raise PermissionError('Initial MoveJ blocked by the arm stop latch')
+        joints = _vector(joint_deg, 6, 'initial joint target')
+        if type(speed_percent) is not int or not 1 <= speed_percent <= 10:
+            raise ValueError('Initial MoveJ speed_percent must be 1..10')
+        if (isinstance(margin_deg, bool) or not np.isfinite(margin_deg) or margin_deg < 10
+                or np.any(joints < self.lower_deg+margin_deg)
+                or np.any(joints > self.upper_deg-margin_deg)):
+            raise ValueError('Initial joint target outside limits with the required margin')
+        if not self.trajectory_idle():
+            raise RuntimeError('初始化拒绝：控制器还有正在规划的轨迹')
+        self._joint_command_attempted = True
+        code = self.arm.rm_movej(joints.tolist(), v=speed_percent, r=0, connect=0, block=0)
+        if code != 0:
+            raise RuntimeError(f'rm_movej failed: SDK return code {code}')
 
     def send_pose(self, pose: Pose) -> None:
         self._require_motion()

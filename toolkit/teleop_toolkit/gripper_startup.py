@@ -129,7 +129,7 @@ def _display(phase):
             'READY': '夹爪已就绪：A打开，B闭合；机械臂始终禁用'}[phase]
 
 
-def wait_for_teleop_gripper(worker, metadata, source, recorder, counters, config, *, seconds=None, stop_check=None):
+def wait_for_teleop_gripper(worker, metadata, source, recorder, counters, config, *, seconds=None):
     """Prepare a peripheral using the existing worker before any arm commands.
 
     The caller has already obtained the live-run confirmation and connected XR.
@@ -151,7 +151,6 @@ def wait_for_teleop_gripper(worker, metadata, source, recorder, counters, config
     recorder.event(dict(event='gripper_startup_entered', phase=controller.phase,
                         arm_commands_enabled=False))
     from .hardware import InputUnavailable
-    from .operator_stop import OperatorExitRequested
 
     started = time.monotonic()
     period = 1 / config['control']['rate_hz']
@@ -160,9 +159,6 @@ def wait_for_teleop_gripper(worker, metadata, source, recorder, counters, config
     try:
         while True:
             tick = time.monotonic()
-            if stop_check is not None and stop_check():
-                time.sleep(period)
-                continue
             controller.consume(worker.poll(), counters, recorder)
             phase.update(phase=controller.phase, tool_voltage_type=controller.voltage)
             if controller.phase == 'READY' and controller.pending_request is None:
@@ -212,9 +208,6 @@ def wait_for_teleop_gripper(worker, metadata, source, recorder, counters, config
                 print('夹爪准备中，机械臂运动未开放；' + message, flush=True)
                 previous_display = display
             time.sleep(max(0, period-(time.monotonic()-tick)))
-    except OperatorExitRequested:
-        phase['result'] = 'operator_stop_exit'
-        raise
     except KeyboardInterrupt:
         phase['result'] = 'operator_stop'
         raise
@@ -256,7 +249,7 @@ def run_gripper_startup(config, *, enable_motion=False, seconds=None):
                  dry_run=not enable_motion, formal_session=enable_motion,
                  config=config, device_info=None, arm_capability_enabled=False,
                  arm_backend_constructed=False, allowed_buttons=['A', 'B']),
-            config['recording']['camera'])
+            config['recording']['camera'], task_name=config['recording'].get('task_name'))
         print(f'记录目录：{recorder.path}', flush=True)
         if enable_motion:
             worker = GripperWorker(config['robot'], motion_enabled=True, command_timeout_s=5.)

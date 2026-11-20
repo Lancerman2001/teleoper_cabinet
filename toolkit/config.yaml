@@ -1,18 +1,14 @@
-# Portable example. Copy to an ignored *.local.yaml and review for your site.
-# The controller address is a documentation placeholder; live confirmations are disabled.
 robot:
   ip: 192.0.2.1
   port: 8080
   model: RML63III-6FB
-  stop_mode: quick
-  stop_hold_current_joint: false
 control:
-  backend: joint
-  arm_enabled: true
-  trial_mode: false
-  motion_budget_s: 10
+  backend: joint             # joint: 厂家逆解后发关节；pose: 预检后发位姿
+  arm_enabled: true          # false 时只允许 A/B 夹爪，不产生机械臂目标
+  trial_mode: false          # 首次方向试动另用严格限幅的 trial 配置
+  motion_budget_s: 10        # 真机首次 Grip 后计时，到期 HOLD 但继续记录
   rate_hz: 50
-  scale_factor: 0.5
+  scale_factor: 0.5          # 仅平移，旋转保持 1:1
   grip_threshold: 0.9
   rotation_deadband_deg: 1.0
   rotation_alpha: 0.25
@@ -23,26 +19,10 @@ control:
 alignment:
   trigger_on: 0.8
   trigger_off: 0.2
-  xr_axis_convention:
-  - - 1
-    - 0
-    - 0
-  - - 0
-    - 1
-    - 0
-  - - 0
-    - 0
-    - 1
-  tool_axes_in_controller:
-  - - 1
-    - 0
-    - 0
-  - - 0
-    - -1
-    - 0
-  - - 0
-    - 0
-    - -1
+  xr_axis_convention: [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+  # 局部轴约定：工具 +Z 对应原生手柄 -Z，工具 +X 对应手柄 +X。
+  # 这是操作轴约定；现场先核对前/上/左及绕射线方向。
+  tool_axes_in_controller: [[1, 0, 0], [0, -1, 0], [0, 0, -1]]
 safety:
   axes_confirmed: false
   emergency_stop_confirmed: false
@@ -59,19 +39,11 @@ safety:
   max_orientation_lead_deg: 20
   ik_backtrack_steps: 5
   workspace:
-    x:
-      min: null
-      max: null
-    y:
-      min: null
-      max: null
-    z:
-      min: null
-      max: null
-  stop_confirmation_timeout_s: 2.0
-  joint_limit_margin_deg: 10
+    x: {min: null, max: null}
+    y: {min: null, max: null}
+    z: {min: null, max: null}
 recording:
-  root: ../datasets
+  root: datasets
   camera:
     enabled: false
     source: 0

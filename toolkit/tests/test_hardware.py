@@ -74,6 +74,13 @@ class FakeArm:
         self.writes.append(("gripper", args, kwargs))
         return 0
 
+    def rm_get_arm_current_trajectory(self):
+        return dict(return_code=0, trajectory_type=0, data=self.state['joint'][:])
+
+    def rm_movej(self, *args, **kwargs):
+        self.writes.append(('movej', args, kwargs))
+        return 0
+
     def rm_set_arm_slow_stop(self):
         self.writes.append(("stop", (), {}))
         return 0
@@ -91,14 +98,50 @@ class FakeArm:
 
 
 class BackendTests(unittest.TestCase):
-    def backend(self, motion=False, arm=None):
+    def test_initial_movej_is_one_nonblocking_unblended_degree_command(self):
+        backend, arm = self.backend(motion=True)
+        backend.connect()
+        backend.move_initial_joints([99, 8, -153, 3, 58, 0])
+        self.assertEqual(arm.writes, [('movej', ([99., 8., -153., 3., 58., 0.],),
+            dict(v=5, r=0, connect=0, block=0))])
+        self.assertTrue(backend._joint_command_attempted)
+
+    def test_initial_movej_rejects_read_only_limit_speed_busy_and_stop_latch(self):
+        backend, arm = self.backend(motion=True)
+        backend.connect()
+        target = [99, 8, -153, 3, 58, 0]
+        for joints, speed in (([180, 8, -153, 3, 58, 0], 5), (target, 0), (target, 11), (target, True)):
+            with self.subTest(joints=joints, speed=speed), self.assertRaises(ValueError):
+                backend.move_initial_joints(joints, speed_percent=speed)
+        with patch.object(arm, 'rm_get_arm_current_trajectory', return_value=dict(return_code=0, trajectory_type=1)):
+            with self.assertRaisesRegex(RuntimeError, '正在规划'):
+                backend.move_initial_joints(target)
+        backend._arm_stop_latched = True
+        with self.assertRaises(PermissionError):backend.move_initial_joints(target)
+        backend._arm_stop_latched = False
+        backend.motion_enabled = False
+        with self.assertRaises(PermissionError):backend.move_initial_joints(target)
+        self.assertEqual(arm.writes, [])
+
+    def test_initial_movej_failed_ack_still_marks_an_attempt_and_never_falls_back_to_canfd(self):
+        backend, arm = self.backend(motion=True)
+        backend.connect()
+        with patch.object(arm, 'rm_movej', return_value=-1) as movej:
+            with self.assertRaisesRegex(RuntimeError, 'rm_movej failed'):
+                backend.move_initial_joints([99, 8, -153, 3, 58, 0])
+        movej.assert_called_once()
+        self.assertTrue(backend._joint_command_attempted)
+        self.assertEqual(arm.writes, [])
+
+    def backend(self, motion=False, arm=None, *, stop_timeout_s=1.):
         arm = FakeArm() if arm is None else arm
         sdk = SimpleNamespace(RoboticArm=lambda mode: arm,
             rm_thread_mode_e=vendor.rm_thread_mode_e, Algo=vendor.Algo,
             rm_robot_arm_model_e=vendor.rm_robot_arm_model_e, rm_force_type_e=vendor.rm_force_type_e,
             rm_dh_t=vendor.rm_dh_t, rm_frame_t=vendor.rm_frame_t,
             rm_inverse_kinematics_params_t=vendor.rm_inverse_kinematics_params_t)
-        backend = RealManBackend({"ip": "mock.invalid", "port": 8080, "model": "RML63III-6FB"}, motion, sdk=sdk)
+        backend = RealManBackend({"ip": "mock.invalid", "port": 8080, "model": "RML63III-6FB"},
+                                 motion, sdk=sdk, stop_confirmation_timeout_s=stop_timeout_s)
         self.addCleanup(backend.close)
         return backend, arm
 
@@ -311,6 +354,36 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(event['event'], 'stop_confirmed')
         self.assertGreater(event['elapsed_ms'], 1000)
         with patch('teleop_toolkit.hardware.time.monotonic_ns', return_value=event['pc_monotonic_ns']+1):
+            backend.resume_arm_motion(event)
+        self.assertFalse(backend._arm_stop_latched)
+        self.assertEqual([w[0] for w in arm.writes], ['quick_stop'])
+
+    def test_two_point_five_second_confirmation_can_rearm_after_two_seconds(self):
+        from teleop_toolkit.stop_monitor import StopMonitor
+        backend, arm = self.backend(motion=True, stop_timeout_s=2.5)
+        backend.config.update(stop_mode='quick', stop_hold_current_joint=False)
+        backend.connect()
+        backend.stop()
+        report = backend.last_stop_report
+        monitor = StopMonitor(timeout_s=2.5)
+        monitor.request(report['stop_started_ns']-1, np.zeros(6))
+        monitor.acknowledge(report['stop_sdk_returned_ns'])
+        event = None
+        ack = report['stop_sdk_returned_ns']
+        for i in range(125):
+            q = np.zeros(6)
+            q[0] = min(i, 109) * .011
+            events = monitor.observe(q, ack+i*20_000_000,
+                                     sample_timestamp_ns=ack+i*20_000_000)
+            if events:
+                event = events[0]
+                break
+        self.assertIsNotNone(event)
+        self.assertEqual(event['event'], 'stop_confirmed')
+        self.assertGreater(event['elapsed_ms'], 2000)
+        self.assertLess(event['elapsed_ms'], 2500)
+        with patch('teleop_toolkit.hardware.time.monotonic_ns',
+                   return_value=event['pc_monotonic_ns']+1):
             backend.resume_arm_motion(event)
         self.assertFalse(backend._arm_stop_latched)
         self.assertEqual([w[0] for w in arm.writes], ['quick_stop'])

@@ -6,6 +6,9 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+from .stop_monitor import MAX_STOP_CONFIRMATION_TIMEOUT_S
+from .recording_paths import task_name as validate_task_name, task_root
+
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "config.yaml"
 
@@ -24,6 +27,8 @@ def load_config(path=DEFAULT_CONFIG):
     config["_config_path"] = str(path)
     root = Path(config["recording"]["root"]).expanduser()
     config["recording"]["root"] = str((path.parent / root).resolve() if not root.is_absolute() else root)
+    if "task_name" in config["recording"]:
+        task_root(config["recording"]["root"], config["recording"]["task_name"])
     return config
 
 
@@ -49,34 +54,6 @@ def validate_config(config, motion=False):
             errors.append(f"{section}.{key} 数值无效")
 
     robot = config["robot"]
-    if type(config['control'].get('operator_stop_buttons', False)) is not bool:
-        errors.append('control.operator_stop_buttons 必须为布尔值')
-    wrist = config['control'].get('wrist_recovery', {})
-    if not isinstance(wrist, dict) or type(wrist.get('enabled', False)) is not bool:
-        errors.append('control.wrist_recovery 必须为对象，enabled 必须为布尔值')
-    else:
-        caps = dict(warning_margin_deg=20., max_retreat_deg=3., joint_speed_deg_s=2.,
-            max_reference_displacement_m=.002, max_orientation_change_deg=5.,
-            max_joint_tracking_error_deg=1., timeout_s=5.)
-        for key, cap in caps.items():
-            value = wrist.get(key, min(cap, 12.) if key == 'warning_margin_deg' else cap)
-            if (isinstance(value, bool) or not isinstance(value, (int, float))
-                    or not np.isfinite(value) or not 0 < value <= cap):
-                errors.append('control.wrist_recovery.' + key + ' 超出小步实验限制')
-        if wrist.get('enabled'):
-            if (config['control'].get('operator_stop_buttons') is not True
-                    or config['control'].get('backend') != 'joint'
-                    or config['control'].get('arm_enabled', True) is not True
-                    or config['robot'].get('stop_mode', 'slow') != 'quick'
-                    or config['safety'].get('joint_limit_margin_deg', 0) < 10):
-                errors.append('wrist_recovery 要求停止键、关节后端、quick 停止和至少10度关节余量')
-    haptics = config['control'].get('haptics', {})
-    if not isinstance(haptics, dict) or any(type(haptics.get(k, False)) is not bool for k in ('enabled', 'receiver_confirmed')):
-        errors.append('control.haptics 及 enabled/receiver_confirmed 格式无效')
-    elif haptics.get('enabled') and (haptics.get('receiver_confirmed') is not True
-            or not isinstance(haptics.get('device_id'), str) or not haptics['device_id'].strip()
-            or len(haptics['device_id']) > 64):
-        errors.append('启用震动前必须安装头显接收端、确认 receiver_confirmed 并填写 device_id')
     capture_motion_status = robot.get("capture_controller_motion_status", False)
     if type(capture_motion_status) is not bool:
         errors.append("robot.capture_controller_motion_status 必须为布尔值")
@@ -166,6 +143,30 @@ def validate_config(config, motion=False):
     arm_enabled = config["control"].get("arm_enabled", True)
     if type(arm_enabled) is not bool:
         errors.append("control.arm_enabled 必须为布尔值")
+    initial = config['control'].get('initial_position', {})
+    if not isinstance(initial, dict) or type(initial.get('enabled', False)) is not bool:
+        errors.append('control.initial_position 及 enabled 格式无效')
+    else:
+        if initial.get('enabled'):
+            if arm_enabled is not True or not free_workspace_trial:
+                errors.append('initial_position 要求启用机械臂的单次全功能遥操作')
+            try:
+                q = initial['joint_deg']
+                if (not isinstance(q, list) or len(q) != 6
+                        or any(isinstance(x, bool) or not isinstance(x, (int, float)) or not np.isfinite(x) for x in q)):
+                    raise ValueError()
+            except (KeyError, TypeError, ValueError):
+                errors.append('control.initial_position.joint_deg 要求六个有限关节角度，单位度')
+            episode_options = config['recording'].get('episodes', {})
+            if not isinstance(episode_options, dict) or episode_options.get('prewarm') is not True:
+                errors.append('initial_position 要求启用 recording.episodes.prewarm')
+        for key, default, low, high, integer in (
+                ('speed_percent', 5, 1, 10, True), ('timeout_s', 60, 1, 180, False),
+                ('tolerance_deg', .5, .01, 1., False)):
+            value = initial.get(key, default)
+            if (isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value)
+                    or not low <= value <= high or integer and type(value) is not int):
+                errors.append(f'control.initial_position.{key} 无效')
     gripper_startup = config["control"].get("gripper_startup_in_teleop", False)
     if type(gripper_startup) is not bool:
         errors.append("control.gripper_startup_in_teleop 必须为布尔值")
@@ -276,10 +277,11 @@ def validate_config(config, motion=False):
     unlimited_experiment_valid = (unlimited_budget is True
         and 'motion_budget_s' in config['control'] and experiment_budget is None)
     speed_experiment_allowed = (speed_experiment is True and full_function_allowed
-        and verify_before_speedup is True and (
+        and 'verify_stop_before_speedup' in config['control']
+        and type(verify_before_speedup) is bool and (
             unlimited_budget is False and experiment_budget_valid or unlimited_experiment_valid))
     if speed_experiment is True and not speed_experiment_allowed:
-        errors.append('control.speed_experiment 要求完整全功能试验、verify_stop_before_speedup=true'
+        errors.append('control.speed_experiment 要求完整全功能试验，并显式设置布尔值 verify_stop_before_speedup'
                       '；限时模式需0到60秒的正数预算，无限时模式需显式unlimited_motion_budget=true和motion_budget_s=null')
     if fine_high_speed and not full_function_allowed:
         errors.append('control.fine.high_speed 要求完整的 full_function_trial 配置和停稳保护')
@@ -332,10 +334,14 @@ def validate_config(config, motion=False):
         if (isinstance(joint_margin, bool) or not isinstance(joint_margin, (int, float))
                 or not np.isfinite(joint_margin) or joint_margin < 10):
             errors.append(f"{guard_name} 要求 safety.joint_limit_margin_deg 至少为 10 度")
-        if config["safety"].get("stop_confirmation_timeout_s") != 2:
-            errors.append(f"{guard_name} 要求 safety.stop_confirmation_timeout_s 为 2 秒")
+        stop_timeout = config["safety"].get("stop_confirmation_timeout_s")
+        if (isinstance(stop_timeout, bool) or not isinstance(stop_timeout, (int, float))
+                or not np.isfinite(stop_timeout)
+                or not 2 <= stop_timeout <= MAX_STOP_CONFIRMATION_TIMEOUT_S):
+            errors.append(f"{guard_name} 要求 safety.stop_confirmation_timeout_s 为 2 到 2.5 秒")
     if "stop_confirmation_timeout_s" in config["safety"]:
-        number("safety", "stop_confirmation_timeout_s", minimum=.12, maximum=2)
+        number("safety", "stop_confirmation_timeout_s", minimum=.12,
+               maximum=MAX_STOP_CONFIRMATION_TIMEOUT_S)
     number("safety", "ik_backtrack_steps", maximum=12, integer=True)
     if config["safety"].get("intent_policy", "hold") not in ("hold", "bounded"):
         errors.append("safety.intent_policy 只能为 hold 或 bounded")
@@ -418,6 +424,13 @@ def validate_config(config, motion=False):
     recording = config["recording"]
     if not isinstance(recording.get("root"), str) or not recording["root"].strip():
         errors.append("recording.root 无效")
+    elif "task_name" in recording:
+        try:
+            if recording["task_name"] is None:
+                raise ValueError("任务名不能为空")
+            validate_task_name(recording["task_name"])
+        except (ValueError, OSError, RuntimeError) as exc:
+            errors.append(f"recording.task_name 无效：{exc}")
     camera = recording.get("camera")
     if not isinstance(camera, dict):
         errors.append("recording.camera 必须为对象")
@@ -439,6 +452,16 @@ def validate_config(config, motion=False):
         enabled = episodes.get("enabled", False)
         if type(enabled) is not bool:
             errors.append("recording.episodes.enabled 必须为布尔值")
+        if type(episodes.get("stop_session_on_trigger", False)) is not bool:
+            errors.append("recording.episodes.stop_session_on_trigger 必须为布尔值")
+        if type(episodes.get("states_only_while_recording", False)) is not bool:
+            errors.append("recording.episodes.states_only_while_recording 必须为布尔值")
+        if episodes.get("states_only_while_recording") is True and enabled is not True:
+            errors.append("仅录制期间保存关节状态要求启用分段录制")
+        if type(episodes.get('prewarm', False)) is not bool:
+            errors.append('recording.episodes.prewarm 必须为布尔值')
+        if episodes.get('prewarm') is True and enabled is not True:
+            errors.append('相机预热要求启用分段录制')
         if episodes.get("mode", "rgb") not in ("rgb", "depth", "rgbd"):
             errors.append("recording.episodes.mode 只能为 rgb/depth/rgbd")
         if episodes.get("input_platform", "pico4u") != "pico4u":
@@ -448,7 +471,7 @@ def validate_config(config, motion=False):
         if enabled and cold_gripper_only:
             errors.append("夹爪冷启动专项不启用分段相机录制")
         limits = {"queue_size": (8, 2048, True), "input_timeout_ms": (50, 1000, False),
-                  "start_hold_ms": (500, 3000, False),
+                  "prewarm_s": (0.1, 10, False),
                   "reconnect_timeout_ms": (250, 10000, False),
                   "max_state_gap_ms": (1, 2000, False), "pairing_max_gap_ms": (1, 2000, False),
                   "close_timeout_s": (0.1, 10, False), "jpeg_quality": (1, 100, True),

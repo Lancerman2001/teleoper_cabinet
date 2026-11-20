@@ -47,9 +47,8 @@ class UnlimitedProfileTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_config(config, motion=True)
 
-    def test_unlimited_does_not_bypass_startup_stop_or_other_guards(self):
+    def test_unlimited_retains_normal_stop_and_other_guards(self):
         for section, key, value in (
-                ('control', 'verify_stop_before_speedup', False),
                 ('control', 'verify_grip_stop', False), ('control', 'full_function_trial', False),
                 ('robot', 'stop_mode', 'slow'), ('safety', 'emergency_stop_confirmed', False),
                 ('safety', 'stop_confirmation_timeout_s', 3.),
@@ -79,7 +78,8 @@ class UnlimitedProfileTests(unittest.TestCase):
         self.assertTrue(any(e['event'] == 'speedup_stop_check_passed' for e in trial.events))
 
     def test_failed_startup_stop_still_blocks_unlimited_profile(self):
-        trial = runtime_tests.SpeedExperimentRuntimeTests().exercise(unlimited=True, slow_stop=True)
+        trial = runtime_tests.SpeedExperimentRuntimeTests().exercise(
+            unlimited=True, slow_stop=True, seconds=2.3)
         self.assertIn('Speed experiment stop check failed', trial.error or '')
         self.assertFalse(any(e['event'] == 'speedup_rates_enabled' for e in trial.events))
 

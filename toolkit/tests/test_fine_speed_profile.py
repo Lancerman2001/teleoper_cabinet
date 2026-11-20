@@ -62,7 +62,7 @@ class FineSpeedProfileTests(unittest.TestCase):
         self.assertEqual(config['safety']['max_angular_speed_deg_s'], 18.)
         self.assertEqual(config['safety']['max_joint_velocity_deg_s'], 24.)
         self.assertEqual(config['safety']['max_joint_step_deg'], .48)
-        self.assertEqual(config['safety']['stop_confirmation_timeout_s'], 2.)
+        self.assertEqual(config['safety']['stop_confirmation_timeout_s'], 2.5)
         self.assertEqual(config['safety']['joint_limit_margin_deg'], 10.)
         self.assertEqual(config['control']['unlimited_motion_budget'], True)
         self.assertIsNone(config['control']['motion_budget_s'])

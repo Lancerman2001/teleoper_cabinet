@@ -202,7 +202,10 @@ def build_parser():
     sub["prepare"].add_argument("--half-width-m", type=float, default=0.03)
     sub["prepare"].add_argument("--output", default=str(ROOT / "config.local.yaml"))
     sub["run"].add_argument("--enable-motion", action="store_true")
+    sub["run"].add_argument("--task-menu", action="store_true",
+                            help="OK确认后按0~9选择采集任务，再连接设备")
     for name in ("run", "dry-run", "record-episodes"):
+        sub[name].add_argument("--task", help="采集任务名；数据写入 recording.root/任务名/，支持中文")
         sub[name].add_argument("--camera-mode", choices=("rgb", "depth", "rgbd"),
                                help="连接前预选模式；VR首次/重连后恢复RGB，随后左X可在待机时切换")
     for name in ("run", "dry-run"):
@@ -231,6 +234,11 @@ def main(argv=None):
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return
         config = load_config(args.config)
+        if getattr(args, "task", None) is not None:
+            from .recording_paths import task_name, task_root
+            config["recording"]["task_name"] = task_name(args.task)
+            task_root(config["recording"]["root"], config["recording"]["task_name"])
+            validate_config(config)
         if getattr(args, "record_episodes", False) or getattr(args, "camera_mode", None):
             episodes = config["recording"].setdefault("episodes", {})
             episodes["enabled"] = True
@@ -261,7 +269,8 @@ def main(argv=None):
                 raise ValueError("夹爪冷启动配置只允许 gripper-startup-test，不能用于 run/dry-run")
             from .runtime import run_live
 
-            run_live(config, enable_motion=bool(getattr(args, "enable_motion", False)), seconds=args.seconds)
+            run_live(config, enable_motion=bool(getattr(args, "enable_motion", False)), seconds=args.seconds,
+                     task_menu=bool(getattr(args, "task_menu", False)))
         elif args.command == "gripper-startup-test":
             if (config["control"].get("gripper_cold_start_test") is not True
                     or config["robot"].get("gripper_cold_start") is not True):

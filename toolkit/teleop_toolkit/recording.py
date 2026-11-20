@@ -12,6 +12,7 @@ import uuid
 import numpy as np
 
 from .timebase import TIME_SCHEMA_VERSION, clock_metadata, gripper_timing, state_timing
+from .recording_paths import task_root
 
 
 def jsonable(value):
@@ -35,14 +36,25 @@ def dump_line(stream, value):
 
 class SessionRecorder:
     def __init__(self, root, metadata, camera_config=None, *, episode_config=None,
-                 telemetry_config=None):
+                 telemetry_config=None, task_name=None):
+        episode_config = episode_config or {}
+        self.states_only_while_recording = episode_config.get("states_only_while_recording", False)
+        if type(self.states_only_while_recording) is not bool:
+            raise ValueError("recording.episodes.states_only_while_recording must be a boolean")
+        if self.states_only_while_recording and not episode_config.get("enabled", False):
+            raise ValueError("Manual state recording requires enabled episodes")
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
-        self.path = Path(root).expanduser().resolve() / f"session-{stamp}-{uuid.uuid4().hex[:8]}"
+        parent = task_root(root, task_name)
+        self.path = parent / f"session-{stamp}-{uuid.uuid4().hex[:8]}"
         self.path.mkdir(parents=True, exist_ok=False)
         self.metadata = dict(metadata, schema_version=1, started_utc=datetime.now(timezone.utc).isoformat(),
                              started_monotonic_ns=time.monotonic_ns(),
                              time_basis="PC monotonic_ns; UTC is a separate wall-clock label", hardware_synchronized=False)
+        if task_name is not None:
+            self.metadata.update(task_name=task_name, task_root=str(parent))
         self.metadata["recording_clock"] = clock_metadata(self.metadata["started_monotonic_ns"])
+        self.metadata["state_recording_scope"] = ("manual_camera_episode"
+            if self.states_only_while_recording else "entire_session")
         self.states = (self.path / "states.jsonl").open("w", encoding="utf-8")
         self.events = (self.path / "events.jsonl").open("w", encoding="utf-8")
         self.telemetry = None
@@ -59,6 +71,8 @@ class SessionRecorder:
         self.lock = threading.Lock()
         self.io_lock = threading.Lock()
         self.frame_count = self.row_count = 0
+        self.discarded_state_rows = 0
+        self.first_state_timestamp_ns = self.last_state_timestamp_ns = None
         self.closed = False
         self.episodes = None
         self.episode_error = None
@@ -70,8 +84,11 @@ class SessionRecorder:
                 "headset_model": "PICO4U", "model_source": "operator_reported",
                 "adapter": "xrobotoolkit_sdk", "left_pose_controls_robot": False,
                 "left_physical_button_validation": "pending_operator_readback",
-                "episode_start_gesture": "left Grip hold then all-left-buttons release",
-                "episode_start_hold_ms": episode_config.get("start_hold_ms", 1000),
+                "episode_start_gesture": "left Trigger rising edge while idle",
+                "episode_stop_gesture": "left Trigger rising edge while starting or recording",
+                "held_trigger_repeats": False,
+                "episode_stop_behavior": ("stop arm; record stop tail; save and exit"
+                    if episode_config.get("stop_session_on_trigger", False) else "save episode and continue session"),
             }
             self.episodes = EpisodeRecorder(episode_config, self.path / "episodes", self.metadata)
         self._save_metadata()
@@ -189,6 +206,28 @@ class SessionRecorder:
 
     def state(self, row):
         state_time = row.get("state_timestamp_ns", row["pc_monotonic_ns"])
+        if self.states_only_while_recording:
+            try:
+                # Buttons must remain observable while idle, including in the
+                # read-only entry where this is the only input observation.
+                self.episodes.observe_controls(row.get("left_controls"))
+                status = self.episodes.status
+            except Exception as exc:
+                self.episode_error = f"{type(exc).__name__}: {exc}"
+                self.discarded_state_rows += 1
+                return
+            start = status.get("actual_start_ns")
+            valid_time = (isinstance(state_time, (int, np.integer))
+                          and not isinstance(state_time, bool) and state_time > 0)
+            if (status.get("state") != "RECORDING" or not isinstance(start, int)
+                    or not valid_time or state_time < start):
+                # Filter BEFORE async queue admission: no pre-recording rows
+                # can arrive later from the writer, and no truncation is needed.
+                self.discarded_state_rows += 1
+                return
+            if self.first_state_timestamp_ns is None:
+                self.first_state_timestamp_ns = int(state_time)
+            self.last_state_timestamp_ns = int(state_time)
         with self.lock:
             frame = next((dict(frame) for frame in reversed(self.recent_frames)
                           if frame["timestamp_ns"] <= state_time), None)
@@ -265,6 +304,11 @@ class SessionRecorder:
                 self.index.close()
             self.metadata.update(summary, ended_utc=datetime.now(timezone.utc).isoformat(), rows=self.row_count,
                                  frames=self.frame_count, camera_error=self.camera_error)
+            if self.states_only_while_recording:
+                self.metadata["state_recording_window"] = dict(
+                    discarded_rows=self.discarded_state_rows,
+                    first_state_timestamp_ns=self.first_state_timestamp_ns,
+                    last_state_timestamp_ns=self.last_state_timestamp_ns)
             if self.metadata.get("episode_recording_failed"):
                 self.metadata["recording_result"] = "failed_or_incomplete"
                 if self.metadata.get("read_only_robot"):

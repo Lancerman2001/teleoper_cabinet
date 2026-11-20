@@ -18,7 +18,6 @@ CONFIGS = {
     'config.yaml', 'config.normal-restore.yaml', 'config.full-function.template.yaml',
     'config.gripper-startup-ab.yaml', 'config.recording-d435.yaml',
     'config.full-function.unlimited.yaml', 'config.full-function.60s.yaml',
-    'config.wrist-recovery.template.yaml',
 }
 DOC_PAIRS = {
     'README.md': 'README-ZH.md',
@@ -26,13 +25,9 @@ DOC_PAIRS = {
     'docs/ENVIRONMENT.md': 'docs/ENVIRONMENT-ZH.md',
     'docs/VALIDATION.md': 'docs/VALIDATION-ZH.md',
     'THIRD_PARTY_NOTICES.md': 'THIRD_PARTY_NOTICES-ZH.md',
-    'docs/PREVIEW-1.1.0.md': 'docs/PREVIEW-1.1.0-ZH.md',
-    'vr_client/README.md': 'vr_client/README-ZH.md',
 }
 FILES = {
-    'CHANGELOG.md', 'offline_check.sh', 'wrist_recovery_test.sh',
-    'tools/offline_check.py', 'vr_client/TeleopHapticsReceiver.cs',
-    'docs/PREVIEW-1.1.0.md', 'vr_client/README.md',
+    'CHANGELOG.md', 'toolkit/README.md', 'make_review_video.sh',
     '.env.example', '.gitattributes', '.gitignore', 'README.md', 'THIRD_PARTY_NOTICES.md',
     'requirements.txt', 'teleop.sh', 'full_test.sh', 'gripper_ab.sh', 'record_d435.sh',
     'run_in_env.sh', 'docs/ENVIRONMENT.md', 'docs/VALIDATION.md',

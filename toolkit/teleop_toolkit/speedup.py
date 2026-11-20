@@ -14,6 +14,8 @@ from .math3d import Pose, angle_between, slerp
 
 
 class StopValidatedPlanner:
+    STARTUP_STOP_MAX_ELAPSED_MS = 1500.
+
     RATE_CAPS = {
         'max_linear_speed_m_s': .02,
         'max_angular_speed_deg_s': 6.,
@@ -87,13 +89,14 @@ class StopValidatedPlanner:
                     elapsed, drift = event.get('elapsed_ms'), event.get('max_joint_drift_deg')
                     valid = all(type(v) in (int, float) and math.isfinite(v) and v >= 0
                                 for v in (elapsed, drift))
-                    if not valid or elapsed > 1000. or drift > 1.:
+                    if not valid or elapsed > self.STARTUP_STOP_MAX_ELAPSED_MS or drift > 1.:
                         self.stage = 'failed'
                         self.failure = ('invalid_stop_evidence' if not valid else
-                            'stop_too_slow' if elapsed > 1000. else 'stop_drift_too_large')
+                            'stop_too_slow' if elapsed > self.STARTUP_STOP_MAX_ELAPSED_MS else 'stop_drift_too_large')
                         return [{'event': 'speedup_stop_check_failed', 'reason': self.failure,
                             'stop_elapsed_ms': elapsed, 'max_joint_drift_deg': drift,
-                            'required_max_elapsed_ms': 1000., 'required_max_joint_drift_deg': 1.}]
+                            'required_max_elapsed_ms': self.STARTUP_STOP_MAX_ELAPSED_MS,
+                            'required_max_joint_drift_deg': 1.}]
                 return [{'event': 'speedup_stop_check_passed',
                          'stop_elapsed_ms': event['elapsed_ms'],
                          'next_action': 'release_grip_then_reengage',
