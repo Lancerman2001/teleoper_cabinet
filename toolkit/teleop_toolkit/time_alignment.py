@@ -7,7 +7,7 @@ imports no hardware, XR, camera, or control code.
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -16,6 +16,8 @@ import math
 from pathlib import Path
 import uuid
 
+from .camera_profiles import episode_camera
+from .gripper_opening import closed_zero_offset, opening_from_feedback
 from .timebase import CLOCK_DOMAIN, timestamp
 
 
@@ -210,8 +212,12 @@ class StateHistory:
             gs = timestamp(gt.get("sample_timestamp_ns", gripper.get("sample_timestamp_ns",
                            gripper.get("sampled_at_monotonic_ns"))))
             ga = timestamp(gt.get("available_timestamp_ns", gripper.get("sampled_at_monotonic_ns")))
-            if gs is not None and ga is not None and gs <= ga and _number(gripper.get("actpos")):
-                self.grippers.append(dict(sample=gs, available=ga, position=gripper["actpos"],
+            opening = opening_from_feedback(gripper)
+            if gs is not None and ga is not None and gs <= ga and opening is not None:
+                raw = gripper.get("actpos")
+                self.grippers.append(dict(sample=gs, available=ga, position=opening,
+                                          actpos=raw if _number(raw) else None, mode=gripper.get("mode"),
+                                          closed_zero_offset=closed_zero_offset(gripper),
                                           state_index=index, generation=generation))
             query_start = timestamp(row.get("joint_query_started_ns"))
             query_end = timestamp(row.get("joint_query_finished_ns"))
@@ -276,6 +282,8 @@ class StateHistory:
                 break
             if entry["available"] <= decision and (generation is None or entry["generation"] == generation):
                 return dict(position=entry["position"], sample_timestamp_ns=entry["sample"],
+                            actpos=entry["actpos"], mode=entry["mode"],
+                            closed_zero_offset=entry["closed_zero_offset"],
                             available_timestamp_ns=entry["available"], state_index=entry["state_index"],
                             age_ms=(sample - entry["sample"]) / 1e6)
         return None
@@ -288,9 +296,11 @@ def _image_path(episode, relative):
     return target if target.is_relative_to(episode) else None
 
 
-def _aligned_frames(episode, states, calibration):
+def _aligned_frames(episode, states, calibration, camera_id=None, *, rows=None):
     previous = {}
-    for index, frame in _rows(episode / "frames.jsonl"):
+    for index, frame in (_rows(episode / "frames.jsonl") if rows is None else rows):
+        if frame.get('camera_id') != camera_id:
+            continue
         timing, metadata = frame.get("frame_timing") or {}, frame.get("metadata") or {}
         stream = frame.get("stream")
         sample = timestamp(timing.get("sample_timestamp_ns", frame.get("timestamp_ns")))
@@ -341,6 +351,7 @@ def _aligned_frames(episode, states, calibration):
         if pair_available is None:
             reasons.append("observation_availability_unknown")
         row = dict(alignment_index=index, frame_index=frame.get("frame_index", index), stream=stream,
+            camera_id=camera_id, frame_number=frame.get("frame_number"), frame_number_gap=frame.get("frame_number_gap"),
             file=frame.get("file"), raw_frame_timestamp_ns=sample, sample_timestamp_ns=corrected,
             exposure_center_metadata_available="sensor_timestamp_us" in (metadata.get("raw_frame_metadata") or {}),
             timestamp_event="sdk_frame", exposure_time_corrected=False,
@@ -359,6 +370,7 @@ class Commands:
     """SDK acknowledgements are command labels, never execution-time evidence."""
     def __init__(self, path):
         self.arms, self.grippers, self.stops = [], [], []
+        self.return_home_ranges = {}
         if path is not None:
             for index, row in _rows(path):
                 event = row.get("event")
@@ -366,7 +378,16 @@ class Commands:
                 end = timestamp(row.get("command_finished_ns", row.get("finished_ns")))
                 if start is None:
                     continue
-                if event in ("stop_requested", "stop_report", "stop_sdk_returned", "fault", "grip_release_observed"):
+                if event == "return_home_started":
+                    self.return_home_ranges[start] = None
+                    self.stops.append(start)
+                elif event == "return_home_finished":
+                    started = timestamp(row.get("started_ns"))
+                    finished = timestamp(row.get("pc_monotonic_ns"))
+                    if started in self.return_home_ranges and finished is not None and finished >= started:
+                        self.return_home_ranges[started] = finished
+                        self.stops.append(finished)
+                elif event in ("stop_requested", "stop_report", "stop_sdk_returned", "fault", "grip_release_observed"):
                     self.stops.append(start)
                 elif event == "arm_command":
                     self.arms.append(dict(source_event_index=index, command_id=row.get("command_id"),
@@ -385,7 +406,8 @@ class Commands:
         self.arm_times = [r["started_ns"] for r in self.arms]
         self.gripper_times = [r["started_ns"] for r in self.grippers]
 
-    def action(self, decision, end):
+    def arm_action(self, decision, end):
+        """Select a confirmed six-axis target independently of the gripper."""
         stop_pos = bisect_left(self.stops, decision)
         if stop_pos < len(self.stops) and self.stops[stop_pos] < end:
             return None, ["stop_or_fault_in_action_interval"]
@@ -402,25 +424,34 @@ class Commands:
                 return None, ["arm_target_invalidated_by_stop"]
         else:
             return None, ["acknowledged_arm_target_missing"]
+        return dict(joint_deg=list(arm["joint_deg"]), arm_command=arm, source=source,
+                    physical_execution_timestamp_ns=None), []
+
+    def action(self, decision, end):
+        action, reasons = self.arm_action(decision, end)
+        if action is None:
+            return None, reasons
         grip_pos = bisect_left(self.gripper_times, end)
         grip = self.grippers[grip_pos - 1] if grip_pos else None
         if grip is None or not grip["success"]:
             return None, ["acknowledged_gripper_target_missing"]
         reasons = [] if grip["precise_send_time"] else ["gripper_send_time_legacy_estimate"]
-        return dict(joint_deg=list(arm["joint_deg"]), gripper_target=grip["position"],
-                    arm_command=arm, gripper_command=grip, source=source,
-                    physical_execution_timestamp_ns=None), reasons
+        return dict(action, gripper_target=grip["position"], gripper_command=grip), reasons
+
+    def overlaps_return_home(self, start, end):
+        return any(begin < end and (finish is None or finish >= start)
+                   for begin, finish in self.return_home_ranges.items())
 
 
-def _training_rows(aligned, states, commands, manifest, fps, max_age_ns, max_gripper_age_ns):
-    rgb = [r for r in aligned if r["stream"] == "rgb" and r["frame_available_timestamp_ns"] is not None]
-    rgb.sort(key=lambda r: (r["frame_available_timestamp_ns"], r["alignment_index"]))
-    if not rgb:
+def _training_rows(aligned, states, commands, manifest, fps, max_age_ns, max_gripper_age_ns, *, stream="rgb"):
+    observations = [r for r in aligned if r["stream"] == stream and r["frame_available_timestamp_ns"] is not None]
+    observations.sort(key=lambda r: (r["frame_available_timestamp_ns"], r["alignment_index"]))
+    if not observations:
         return
-    ready = sorted((r for r in rgb if r["alignment_valid"]),
+    ready = sorted((r for r in observations if r["alignment_valid"]),
                    key=lambda r: (r["available_timestamp_ns"], r["alignment_index"]))
-    first = ready[0]["available_timestamp_ns"] if ready else rgb[0]["frame_available_timestamp_ns"]
-    last = max(r["frame_available_timestamp_ns"] for r in rgb)
+    first = ready[0]["available_timestamp_ns"] if ready else observations[0]["frame_available_timestamp_ns"]
+    last = max(r["frame_available_timestamp_ns"] for r in observations)
     origin = timestamp(manifest.get("actual_start_ns")) or first
     recording_end = timestamp(manifest.get("requested_stop_ns", manifest.get("ended_ns")))
     start_index = max(0, (max(0, first - origin) * fps + 999_999_999) // 1_000_000_000)
@@ -432,8 +463,8 @@ def _training_rows(aligned, states, commands, manifest, fps, max_age_ns, max_gri
     for grid_index in range(start_index, end_index + 1):
         decision = origin + (grid_index * 1_000_000_000 + fps // 2) // fps
         end = origin + ((grid_index + 1) * 1_000_000_000 + fps // 2) // fps
-        while raw_pos < len(rgb) and rgb[raw_pos]["frame_available_timestamp_ns"] <= decision:
-            latest = rgb[raw_pos]
+        while raw_pos < len(observations) and observations[raw_pos]["frame_available_timestamp_ns"] <= decision:
+            latest = observations[raw_pos]
             raw_pos += 1
         while ready_pos < len(ready) and ready[ready_pos]["available_timestamp_ns"] <= decision:
             item = ready[ready_pos]
@@ -445,11 +476,11 @@ def _training_rows(aligned, states, commands, manifest, fps, max_age_ns, max_gri
         selected = None if latest is None else complete.get(tuple(latest["clock_segment"]))
         reasons = []
         if selected is None:
-            reasons.append("no_causally_available_aligned_rgb")
+            reasons.append(f"no_causally_available_aligned_{stream}")
         elif not 0 <= decision - selected["sample_timestamp_ns"] <= max_age_ns:
             reasons.append("observation_too_old_or_from_future")
         if latest is not None and not latest["alignment_valid"]:
-            reasons.append("latest_rgb_unalignable")
+            reasons.append(f"latest_{stream}_unalignable")
         if selected is not None and latest is not None and latest.get("state_segment") != selected.get("state_segment"):
             reasons.append("state_segment_transition")
         if selected is not None:
@@ -464,7 +495,12 @@ def _training_rows(aligned, states, commands, manifest, fps, max_age_ns, max_gri
             reasons.append("gripper_feedback_missing_or_stale")
         action, action_reasons = commands.action(decision, end)
         reasons.extend(action_reasons)
-        yield dict(step_index=grid_index, fps=fps, decision_timestamp_ns=decision,
+        observation_start = decision if selected is None else selected.get(
+            "observation_earliest_ns", selected["sample_timestamp_ns"])
+        if commands.overlaps_return_home(observation_start, end):
+            action = None
+            reasons.append("automatic_return_home")
+        row = dict(step_index=grid_index, fps=fps, decision_timestamp_ns=decision,
             interval_end_ns=end, timestamp_s=(decision - origin) / 1e9,
             alignment_index=None if selected is None else selected["alignment_index"],
             image_file=None if selected is None else selected["file"],
@@ -473,14 +509,143 @@ def _training_rows(aligned, states, commands, manifest, fps, max_age_ns, max_gri
             image_age_ms=None if selected is None else (decision - selected["sample_timestamp_ns"]) / 1e6,
             joint_deg=None if selected is None else selected["joint_deg"], gripper_feedback=grip,
             action=action, training_valid=not reasons, invalid_reasons=sorted(set(reasons)))
+        if selected is not None and "views" in selected:
+            row.update(views=selected["views"], camera_span_ms=selected["camera_span_ms"])
+        yield row
+
+
+def _camera_manifest(manifest, camera_id):
+    if camera_id is None:
+        return manifest
+    prefix = f'{camera_id}/'
+    warmup = {key[len(prefix):]: value for key, value in (manifest.get('warmup_last_frames') or {}).items()
+              if key.startswith(prefix)}
+    return dict(manifest, camera=manifest['cameras'][camera_id], warmup_last_frames=warmup)
+
+
+def _multiview_rows(frames, reference, streams, max_span_ms, commands):
+    keys = [(camera, stream) for camera in sorted(frames) for stream in streams]
+    reference_key = (reference, streams[0])
+    series = defaultdict(list)
+    for camera, stream in keys:
+        for frame in frames[camera]:
+            if (frame["stream"] == stream and (frame["sample_timestamp_ns"] or 0) > 0
+                    and frame["media_signature"] is not None
+                    and "camera_clock_mapping_unverified_or_fallback" not in frame["invalid_reasons"]
+                    and "nonincreasing_frame_time" not in frame["invalid_reasons"]):
+                series[camera, stream, frame["xr_connection_generation"]].append(frame)
+    times = {}
+    for key, rows in series.items():
+        rows.sort(key=lambda row: row["sample_timestamp_ns"])
+        times[key] = [row["sample_timestamp_ns"] for row in rows]
+    max_span_ns = round(max_span_ms * 1e6)
+    for anchor in frames[reference]:
+        if anchor["stream"] != streams[0]:
+            continue
+        stamp = anchor["sample_timestamp_ns"]
+        generation = anchor["xr_connection_generation"]
+        views, chosen = {}, []
+        reasons = set()
+        for camera, stream in keys:
+            frame = None
+            key = (camera, stream, generation)
+            if (camera, stream) == reference_key:
+                frame = anchor
+            elif stamp is not None and key in times:
+                pos = bisect_left(times[key], stamp)
+                frame = min(series[key][max(0, pos-1):pos+1],
+                            key=lambda row: abs(row["sample_timestamp_ns"]-stamp))
+            if frame is None:
+                reasons.add("missing_view")
+                views[f"{camera}/{stream}"] = None
+                continue
+            chosen.append(frame)
+            delta = None if stamp is None else (frame["sample_timestamp_ns"]-stamp) / 1e6
+            views[f"{camera}/{stream}"] = dict(file=frame["file"], frame_number=frame["frame_number"],
+                alignment_index=frame["alignment_index"], sample_timestamp_ns=frame["sample_timestamp_ns"],
+                raw_frame_timestamp_ns=frame["raw_frame_timestamp_ns"], delta_ms=delta,
+                available_timestamp_ns=frame["frame_available_timestamp_ns"],
+                clock_segment=frame["clock_segment"], joint_deg=frame.get("joint_deg"),
+                alignment_valid=frame["alignment_valid"], physical_time_verified=frame["physical_time_verified"])
+        timestamps = [row["sample_timestamp_ns"] for row in chosen if row["sample_timestamp_ns"] is not None]
+        span = max(timestamps)-min(timestamps) if timestamps else None
+        if span is not None and span > max_span_ns:
+            reasons.add("camera_group_span_exceeded")
+        if any(not row["alignment_valid"] for row in chosen):
+            reasons.add("view_unaligned")
+        if len({row.get("state_segment") for row in chosen}) > 1:
+            reasons.add("view_state_segment_mismatch")
+        available = [row["available_timestamp_ns"] for row in chosen]
+        group_ready = max(available) if available and all(t is not None for t in available) else None
+        if timestamps and commands.overlaps_return_home(min(timestamps), max(timestamps)+1):
+            reasons.add("automatic_return_home")
+        calibration_reasons = sorted({reason for row in chosen for reason in row["calibration_reasons"]})
+        rgb_depth_delta_ms = {}
+        if streams == ("rgb", "depth"):
+            for camera in frames:
+                rgb, depth = views[f"{camera}/rgb"], views[f"{camera}/depth"]
+                if rgb and depth and rgb["sample_timestamp_ns"] and depth["sample_timestamp_ns"]:
+                    rgb_depth_delta_ms[camera] = (depth["sample_timestamp_ns"]-rgb["sample_timestamp_ns"])/1e6
+        yield dict(anchor, reference_camera=reference, views=views, calibration_reasons=calibration_reasons,
+            rgb_depth_delta_ms=rgb_depth_delta_ms,
+            observation_earliest_ns=min(timestamps) if timestamps else None,
+            camera_span_ms=None if span is None else span / 1e6,
+            available_timestamp_ns=group_ready, alignment_valid=not reasons and group_ready is not None,
+            invalid_reasons=sorted(reasons))
+
+
+def _stream_quality(selected):
+    intervals = [(b["raw_frame_timestamp_ns"]-a["raw_frame_timestamp_ns"]) / 1e6
+                 for a, b in zip(selected, selected[1:])
+                 if a["raw_frame_timestamp_ns"] is not None and b["raw_frame_timestamp_ns"] is not None
+                 and a["clock_segment"] == b["clock_segment"]]
+    delivery = [(r["frame_available_timestamp_ns"]-r["raw_frame_timestamp_ns"]) / 1e6
+                for r in selected if r["frame_available_timestamp_ns"] is not None
+                and r["raw_frame_timestamp_ns"] is not None]
+    positive = [interval for interval in intervals if interval > 0]
+    return dict(frames=len(selected), aligned=sum(r["alignment_valid"] for r in selected),
+                exposure_center_metadata_frames=sum(r["exposure_center_metadata_available"] for r in selected),
+                intervals_ms=_stats(intervals), estimated_delivery_ms=_stats(delivery),
+                measured_fps=len(positive)*1000/sum(positive) if positive else None,
+                frame_number_gaps=sum(r["frame_number_gap"] or 0 for r in selected))
+
+
+def _multiview_quality(groups):
+    count = len(groups)
+    complete = [row for row in groups if all(row["views"].values()) and row["camera_span_ms"] is not None]
+    deltas = defaultdict(list)
+    frame_ids = defaultdict(list)
+    rgb_depth = defaultdict(list)
+    for row in groups:
+        for camera, delta in row["rgb_depth_delta_ms"].items():
+            rgb_depth[camera].append(delta)
+        for key, view in row["views"].items():
+            values = deltas[key]
+            if view is not None and view["delta_ms"] is not None:
+                values.append(view["delta_ms"])
+                frame_ids[key].append(view["alignment_index"])
+    within_span = sum("camera_group_span_exceeded" not in row["invalid_reasons"] for row in complete)
+    return dict(reference_frames=count, complete_groups=len(complete), groups_within_span=within_span,
+        aligned_groups=sum(row["alignment_valid"] for row in groups),
+        coverage=len(complete)/count if count else None,
+        coverage_within_span=within_span/count if count else None,
+        group_span_ms=_stats(row["camera_span_ms"] for row in complete),
+        rgb_depth_delta_ms={camera: _stats(values) for camera, values in sorted(rgb_depth.items())},
+        invalid_reasons=dict(Counter(reason for row in groups for reason in row["invalid_reasons"])),
+        streams={key: dict(paired_groups=len(values), coverage=len(values)/count,
+                           reused_frames=len(values)-len(set(frame_ids[key])),
+                           signed_delta_ms=_stats(values), absolute_delta_ms=_stats(map(abs, values)))
+                 for key, values in sorted(deltas.items())})
 
 
 def align_episode(episode, *, output=None, fps=30, max_state_gap_ms=50., max_image_age_ms=100.,
-                  max_gripper_age_ms=200., calibration=None, max_calibration_error_ms=20.):
+                  max_gripper_age_ms=200., calibration=None, max_calibration_error_ms=20., camera=None,
+                  multiview=False, max_camera_span_ms=18., camera_calibrations=None):
     """Create a new output directory. No training-valid claim without calibration."""
     if type(fps) is not int or not 1 <= fps <= 240:
         raise ValueError("fps must be an integer from 1 to 240")
-    for value in (max_state_gap_ms, max_image_age_ms, max_gripper_age_ms, max_calibration_error_ms):
+    for value in (max_state_gap_ms, max_image_age_ms, max_gripper_age_ms, max_calibration_error_ms,
+                  max_camera_span_ms):
         if not _number(value) or value <= 0:
             raise ValueError("Time alignment thresholds must be finite and positive")
     episode = Path(episode).expanduser().resolve()
@@ -489,6 +654,21 @@ def align_episode(episode, *, output=None, fps=30, max_state_gap_ms=50., max_ima
         raise ValueError("episode.json must be an object")
     if manifest.get("finished") is not True:
         raise ValueError("Finish recording before offline alignment")
+    camera_id = episode_camera(manifest, camera)
+    if multiview and camera_id is None:
+        raise ValueError("Multi-view alignment requires an episode with named cameras")
+    cameras = sorted(manifest['cameras']) if multiview else [camera_id]
+    camera_calibrations = dict(camera_calibrations or {})
+    if camera_calibrations and not multiview:
+        raise ValueError("Per-camera calibration requires multi-view mode")
+    if set(camera_calibrations) - set(cameras):
+        raise ValueError("Calibration supplied for an unrecorded camera")
+    if calibration:
+        if camera_id in camera_calibrations:
+            raise ValueError("Duplicate calibration for the reference camera")
+        camera_calibrations[camera_id] = calibration
+    manifests = {view: _camera_manifest(manifest, view) for view in cameras}
+    manifest = manifests[camera_id]
     domain = (manifest.get("recording_clock") or {}).get("domain")
     if domain is not None and domain != CLOCK_DOMAIN:
         raise ValueError("Episode clock is not PC monotonic time")
@@ -499,19 +679,30 @@ def align_episode(episode, *, output=None, fps=30, max_state_gap_ms=50., max_ima
     sources = [episode / "episode.json", episode / "states.jsonl", episode / "frames.jsonl"]
     if events.is_file():
         sources.append(events)
-    if calibration:
-        sources.append(Path(calibration).expanduser().resolve())
+    sources.extend(sorted({Path(path).expanduser().resolve() for path in camera_calibrations.values()}))
     before = [_fingerprint(p) for p in sources]
-    clock = Calibration(calibration, manifest, max_calibration_error_ms)
+    clocks = {view: Calibration(Path(camera_calibrations[view]).expanduser() if view in camera_calibrations else None,
+                               manifests[view], max_calibration_error_ms) for view in cameras}
     states = StateHistory(episode / "states.jsonl", round(max_state_gap_ms * 1e6))
-    frames = list(_aligned_frames(episode, states, clock))
+    source_rows = defaultdict(list)
+    if multiview:
+        for entry in _rows(episode / "frames.jsonl"):
+            source_rows[entry[1].get("camera_id")].append(entry)
+    frames_by_camera = {view: list(_aligned_frames(episode, states, clocks[view], view,
+                        rows=source_rows[view] if multiview else None)) for view in cameras}
+    frames = sorted((row for rows in frames_by_camera.values() for row in rows),
+                    key=lambda row: row["alignment_index"])
     commands = Commands(events if events.is_file() else None)
+    streams = ("rgb", "depth") if manifest.get("mode") == "rgbd" else (manifest.get("mode", "rgb"),)
+    groups = (list(_multiview_rows(frames_by_camera, camera_id, streams, max_camera_span_ms, commands))
+              if multiview else None)
     target = Path(output).expanduser().resolve() if output else episode / (
-        "alignment-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8])
+        "alignment-" + ("multiview-" if multiview else '') + (f'{camera_id}-' if camera_id else '')
+        + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8])
     target.mkdir(parents=True, exist_ok=False)
     report = dict(schema_version=1, result="incomplete", episode=str(episode), output=str(target),
         clock_domain=CLOCK_DOMAIN, hardware_synchronized=False, source_files=before,
-        calibration=None if clock.data is None else clock.data,
+        calibration=clocks[camera_id].data,
         calibration_verification="declaration and configuration checked; no physical measurement performed by this command",
         parameters=dict(fps=fps, max_state_gap_ms=max_state_gap_ms, max_image_age_ms=max_image_age_ms,
                         max_gripper_age_ms=max_gripper_age_ms, max_calibration_error_ms=max_calibration_error_ms),
@@ -519,18 +710,31 @@ def align_episode(episode, *, output=None, fps=30, max_state_gap_ms=50., max_ima
         training_ready_scope="time/sample availability and command labels only; task success, image decoding, and model preprocessing are not certified",
         units=dict(joint="deg", gripper="controller actpos/position units", time="ns"),
         includes_task_success_validation=False, includes_ACT_or_pi0_tensor_export=False)
+    if camera_id is not None:
+        report['camera_id'] = camera_id
+    if multiview:
+        report.update(multiview=True, reference_camera=camera_id,
+                      camera_calibrations={view: clocks[view].data for view in cameras})
+        report["parameters"]["max_camera_span_ms"] = max_camera_span_ms
     _write_json(target / "time_quality.json", report)
     try:
-        _write_json(target / "calibration_template.json", calibration_template(manifest))
+        for view in cameras:
+            name = f"calibration_template-{view}.json" if multiview else "calibration_template.json"
+            _write_json(target / name, calibration_template(manifests[view]))
         with (target / "alignment.jsonl").open("x", encoding="utf-8") as stream:
             for row in frames:
                 _line(stream, row)
+        if groups is not None:
+            with (target / "multiview_index.jsonl").open("x", encoding="utf-8") as stream:
+                for row in groups:
+                    _line(stream, row)
         training_count = valid_count = 0
         training_reasons = Counter()
         image_ages = []
         with (target / "training_index.jsonl").open("x", encoding="utf-8") as stream:
-            for row in _training_rows(frames, states, commands, manifest, fps,
-                                     round(max_image_age_ms * 1e6), round(max_gripper_age_ms * 1e6)):
+            for row in _training_rows(frames if groups is None else groups, states, commands, manifest, fps,
+                                     round(max_image_age_ms * 1e6), round(max_gripper_age_ms * 1e6),
+                                     stream=streams[0] if multiview else "rgb"):
                 _line(stream, row)
                 training_count += 1
                 valid_count += row["training_valid"]
@@ -538,18 +742,8 @@ def align_episode(episode, *, output=None, fps=30, max_state_gap_ms=50., max_ima
                 if row["image_age_ms"] is not None:
                     image_ages.append(row["image_age_ms"])
         frame_reasons = Counter(reason for r in frames for reason in r["invalid_reasons"])
-        streams = {}
-        for name in ("rgb", "depth"):
-            selected = [r for r in frames if r["stream"] == name]
-            intervals = [(b["raw_frame_timestamp_ns"] - a["raw_frame_timestamp_ns"]) / 1e6
-                         for a, b in zip(selected, selected[1:])
-                         if a["raw_frame_timestamp_ns"] is not None and b["raw_frame_timestamp_ns"] is not None
-                         and a["clock_segment"] == b["clock_segment"]]
-            delivery = [(r["frame_available_timestamp_ns"] - r["raw_frame_timestamp_ns"]) / 1e6
-                        for r in selected if r["frame_available_timestamp_ns"] is not None and r["raw_frame_timestamp_ns"] is not None]
-            streams[name] = dict(frames=len(selected), aligned=sum(r["alignment_valid"] for r in selected),
-                                 exposure_center_metadata_frames=sum(r["exposure_center_metadata_available"] for r in selected),
-                                 intervals_ms=_stats(intervals), estimated_delivery_ms=_stats(delivery))
+        stream_quality = {view: {name: _stream_quality([r for r in frames_by_camera[view] if r["stream"] == name])
+                                 for name in ("rgb", "depth")} for view in cameras}
         after = [_fingerprint(p) for p in sources]
         if before != after:
             raise RuntimeError("Source files changed during alignment; output is not valid")
@@ -561,11 +755,22 @@ def align_episode(episode, *, output=None, fps=30, max_state_gap_ms=50., max_ima
             training_ready=valid_count > 0, training_samples=training_count, training_valid_samples=valid_count,
             training_invalid_reasons=dict(training_reasons), alignment_invalid_reasons=dict(frame_reasons),
             states=dict(states.counts), state_intervals_ms=_stats(states.intervals_ms),
-            joint_query_intervals_ms=_stats(states.query_intervals_ms), streams=streams,
+            joint_query_intervals_ms=_stats(states.query_intervals_ms), streams=stream_quality[camera_id],
+            automatic_return_home_ranges=[dict(started_ns=start, finished_ns=end)
+                                          for start, end in commands.return_home_ranges.items()],
             calibration_issues=sorted({reason for r in frames for reason in r["calibration_reasons"]}),
-            dataset_issues=[] if any(r["stream"] == "rgb" for r in frames) else ["rgb_stream_missing"],
+            dataset_issues=[f"{name}_stream_missing" for name in (streams if multiview else ("rgb",))
+                            if not stream_quality[camera_id][name]["frames"]],
             training_image_age_ms=_stats(image_ages),
             note="Interpolation gaps and receipt delays are not bounds on physical synchronization error.")
+        if groups is not None:
+            report["camera_streams"] = stream_quality
+            report["camera_pairing"] = _multiview_quality(groups)
+            third = len(groups)//3
+            report["camera_pairing_by_episode_third"] = {
+                "first": _multiview_quality(groups[:third]),
+                "middle": _multiview_quality(groups[third:2*third]),
+                "last": _multiview_quality(groups[2*third:])}
         _write_json(target / "time_quality.json", report)
     except BaseException as exc:
         report.update(result="failed", training_ready=False, error=f"{type(exc).__name__}: {exc}")

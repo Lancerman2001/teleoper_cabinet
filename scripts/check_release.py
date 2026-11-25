@@ -27,7 +27,7 @@ DOC_PAIRS = {
     'THIRD_PARTY_NOTICES.md': 'THIRD_PARTY_NOTICES-ZH.md',
 }
 FILES = {
-    'CHANGELOG.md',
+    'CHANGELOG.md', 'toolkit/README.md', 'make_review_video.sh',
     '.env.example', '.gitattributes', '.gitignore', 'README.md', 'THIRD_PARTY_NOTICES.md',
     'requirements.txt', 'teleop.sh', 'full_test.sh', 'gripper_ab.sh', 'record_d435.sh',
     'run_in_env.sh', 'docs/ENVIRONMENT.md', 'docs/VALIDATION.md',
@@ -114,11 +114,19 @@ def main():
         fine = config['control'].get('fine', {})
         if fine.get('enabled') and fine.get('axes_confirmed') is not False:
             errors.append(f'{filename}: fine-axis confirmation must remain disabled')
-        serial = config['recording'].get('episodes', {}).get('camera', {}).get('serial')
-        if serial is not None:
-            errors.append(f'{filename}: camera serial must remain unset')
+        episodes = config['recording'].get('episodes', {})
+        if episodes.get('camera', {}).get('serial') is not None or episodes.get('cameras'):
+            errors.append(f'{filename}: camera serials must remain unset')
         if Path(config['recording']['root']).is_absolute():
             errors.append(f'{filename}: recording output must be portable')
+        haptics = config['control'].get('haptics', {})
+        if haptics and (haptics.get('enabled') is not False or
+                        haptics.get('receiver_confirmed') is not False or
+                        haptics.get('device_id') != ''):
+            errors.append(f'{filename}: haptics must remain disabled and unconfigured')
+        wrist = config['control'].get('wrist_recovery', {})
+        if wrist.get('enabled') and filename != 'config.wrist-recovery.template.yaml':
+            errors.append(f'{filename}: wrist recovery belongs only in the separate experiment')
         restore = config['control'].get('one_shot_restore_config')
         if restore and (Path(restore).is_absolute() or not restore.endswith('.local.yaml')):
             errors.append(f'{filename}: recovery path must name a local relative profile')

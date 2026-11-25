@@ -11,6 +11,7 @@ from published_profile import simulated_full_profile
 from teleop_toolkit.config import load_config
 from teleop_toolkit.gripper_worker import GripperWorker, _usable_state
 from teleop_toolkit.runtime import run_live
+from teleop_toolkit.recording_paths import task_root
 from test_full_function_limits import FullLoopRobot, VirtualClock
 from test_gripper_cold_worker import FakeSDKDriver, ZERO, READY
 
@@ -81,7 +82,7 @@ class GripperStartupFailureTests(unittest.TestCase):
                     result = run_live(config, enable_motion=True, seconds=.1)
                 except RuntimeError as exc:
                     caught = str(exc)
-            path = next(Path(directory).glob('session-*'))
+            path = next(task_root(directory, config['recording'].get('task_name')).rglob('session-*'))
             metadata = json.loads((path / 'session.json').read_text())
             events = [json.loads(x) for x in (path / 'events.jsonl').read_text().splitlines()]
             consumed = json.loads(Path(config['_config_path'] + '.consumed.json').read_text())

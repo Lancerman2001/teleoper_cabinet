@@ -10,7 +10,9 @@ import uuid
 
 import yaml
 
+from .camera_profiles import CAMERA_IDS
 from .config import load_config, validate_config
+from .recording_paths import task_name as validate_task_name, task_root
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,7 +20,7 @@ DEFAULT_TEMPLATE = ROOT / 'config.full-function.template.yaml'
 DEFAULT_OUTPUT_DIR = ROOT / 'runs'
 
 
-def prepare_full_function_profile(template_path, output_dir):
+def prepare_full_function_profile(template_path, output_dir, *, task_name=None, camera_ids=()):
     """Validate the template as supplied and write an exclusive, unique copy.
 
     Confirmation fields and all motion limits are preserved. Consumed markers
@@ -26,6 +28,16 @@ def prepare_full_function_profile(template_path, output_dir):
     """
     template = Path(template_path).expanduser().resolve()
     config = load_config(template)
+    episodes = config['recording'].get('episodes', {})
+    if camera_ids:
+        cameras = episodes.get('cameras', {})
+        missing = [camera for camera in camera_ids if camera not in cameras]
+        if missing:
+            raise ValueError(f'未配置相机序列号：{", ".join(missing)}')
+        episodes['cameras'] = {camera: cameras[camera] for camera in camera_ids}
+    if task_name is not None:
+        config['recording']['task_name'] = validate_task_name(task_name)
+        task_root(config['recording']['root'], task_name)
     validate_config(config, motion=True)
     control, recording = config['control'], config['recording']
     required = (control.get('arm_enabled') is True,
@@ -56,11 +68,18 @@ def prepare_full_function_profile(template_path, output_dir):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='生成新的全功能单次配置，并保留OK确认（不区分大小写）')
+    parser = argparse.ArgumentParser(description='生成新的全功能单次配置，并保留OK确认（不区分大小写）',
+                                     allow_abbrev=False)
     parser.add_argument('--prepare-only', action='store_true', help='仅生成和校验配置，不连接设备或启动控制')
     parser.add_argument('--template', default=str(DEFAULT_TEMPLATE))
     parser.add_argument('--output-dir', default=str(DEFAULT_OUTPUT_DIR))
+    parser.add_argument('--task', help='采集任务名；数据写入 recording.root/任务名/MMDD/，未指定时沿用模板')
+    parser.add_argument('--task-menu', action='store_true', help='输入OK后显示0~9任务菜单，再启动遥操作')
+    for camera in CAMERA_IDS:
+        parser.add_argument(f'--{camera}', action='store_true',
+                            help=f'选择 {camera}，可组合。不指定时采集配置中的所有相机')
     args = parser.parse_args(argv)
+    camera_ids = tuple(camera for camera in CAMERA_IDS if getattr(args, camera))
     try:
         output = Path(args.output_dir).expanduser().resolve()
         output.mkdir(parents=True, exist_ok=True)
@@ -71,14 +90,29 @@ def main(argv=None):
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise RuntimeError('已有通过此入口启动的测试正在运行，请先在原终端正常结束') from None
-            profile = prepare_full_function_profile(args.template, output)
+            profile = prepare_full_function_profile(args.template, output, task_name=args.task,
+                                                    camera_ids=camera_ids)
             config = load_config(profile)
             print(f'本次全功能单次配置：{profile}', flush=True)
             print(f'速度及角速度配置模板：{Path(args.template).expanduser().resolve()}', flush=True)
             print('机械臂、夹爪A/B、拨杆精调和左手分段录像均启用；录像初始待机模式='
                   + config['recording']['episodes'].get('mode', 'rgb'), flush=True)
-            hold_s = config['recording']['episodes'].get('start_hold_ms', 1000) / 1000
-            print(f'采集需手动开始：左Grip长按{hold_s:g}秒后松开；左Trigger结束保存，左X待机切换模式。', flush=True)
+            recording = config['recording']
+            cameras = recording['episodes'].get('cameras', {})
+            if cameras:
+                print('本次采集相机：' + '，'.join(f'{camera}={serial}' for camera, serial in cameras.items()), flush=True)
+            if args.task_menu and not args.prepare_only:
+                print('输入OK后选择采集任务；会话保存到所选任务下的北京时间 MMDD 目录。', flush=True)
+            else:
+                print(f"采集任务：{recording.get('task_name', '未指定')}；任务根目录："
+                      f"{task_root(recording['root'], recording.get('task_name'))}", flush=True)
+            print('采集需手动开始：左Trigger按一下开始、再按一下结束保存并退出；左X待机循环切换 RGB＋深度 / RGB / 深度。', flush=True)
+            initial = config['control'].get('initial_position', {})
+            if initial.get('enabled') and initial.get('return_on_left_grip'):
+                print('松开右手按键、摇杆回中，按一下左Grip，机械臂停稳后自动回初始位置。', flush=True)
+            if initial.get('enabled'):
+                print(f"选定任务后自动MoveJ到 {initial['joint_deg']}°，速度{initial.get('speed_percent', 5)}%；"
+                      f"相机预热{recording['episodes'].get('prewarm_s', 2):g}秒，期间不录制。", flush=True)
             if config['control'].get('gripper_startup_in_teleop', False):
                 print('夹爪准备已整合：已就绪直接进入；未初始化时在本程序按A处理，准备期间不开放机械臂运动。', flush=True)
             if config['control'].get('unlimited_motion_budget', False):
@@ -87,7 +121,10 @@ def main(argv=None):
                 print(f"首次运动起预算{config['control'].get('motion_budget_s', 10)}秒（含停顿）。", flush=True)
             safety, fine = config['safety'], config['control']['fine']
             if config['control'].get('speed_experiment', False):
-                print('下列为配置的高档上限，须先通过本轮低速松Grip试停才生效。', flush=True)
+                if config['control'].get('verify_stop_before_speedup', False):
+                    print('下列为配置的高档上限，须先通过本轮低速松Grip试停才生效。', flush=True)
+                else:
+                    print('启动试停已取消；完成对齐后按右Grip直接使用下列配置速度。', flush=True)
             print(f"粗定位上限：{safety['max_linear_speed_m_s']*1000:g}mm/s、"
                   f"{safety['max_angular_speed_deg_s']:g}°/s；精调上限："
                   f"{fine.get('linear_speed_m_s', .005)*1000:g}mm/s、"
@@ -97,7 +134,10 @@ def main(argv=None):
                 print('仅准备完成；未连接设备、未输入OK、未领取单次配置。', flush=True)
                 return 0
             from . import cli
-            result = cli.main(['--config', str(profile), 'run', '--enable-motion'])
+            live_args = ['--config', str(profile), 'run', '--enable-motion']
+            if args.task_menu:
+                live_args.append('--task-menu')
+            result = cli.main(live_args)
             return result if isinstance(result, int) else 0
     except KeyboardInterrupt:
         print('已取消。', file=sys.stderr)

@@ -36,6 +36,7 @@ class CameraFrame:
     timestamp_ns: int
     timestamp_source: str
     metadata: dict
+    camera_id: str | None = None
 
 
 def _positive_integer(value, name):

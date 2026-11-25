@@ -1,5 +1,3 @@
-# Portable example. Copy to an ignored *.local.yaml and review for your site.
-# The controller address is a documentation placeholder; live confirmations are disabled.
 robot:
   ip: 192.0.2.1
   port: 8080
@@ -23,7 +21,7 @@ control:
   grip_threshold: 0.9
   rotation_deadband_deg: 1.0
   rotation_alpha: 0.25
-  gripper_open: 1000
+  gripper_open: 400
   gripper_close: 1
   gripper_rate_hz: 10
 alignment:
@@ -75,7 +73,7 @@ safety:
       min: null
       max: null
 recording:
-  root: ../datasets
+  root: datasets
   camera:
     enabled: false
     source: 0

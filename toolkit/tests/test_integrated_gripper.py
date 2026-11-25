@@ -67,28 +67,28 @@ class IntegratedPreparationTests(unittest.TestCase):
         # Source deliberately holds right Grip/Trigger throughout this phase.
         trial = self.exercise(a=(3, 4, 5, 6, 7, 8))
         self.assertIsNone(trial.error)
-        self.assertEqual(trial.worker.calls, [('bootstrap', 1000)])
+        self.assertEqual(trial.worker.calls, [('bootstrap', 400)])
         self.assertEqual(trial.counters['gripper_init_open_tx'], 1)
         self.assertEqual(trial.recorder.metadata['gripper_startup']['phase'], 'READY')
 
     def test_held_a_at_connection_is_ignored_until_release_and_new_press(self):
         trial = self.exercise(a=(1, 2, 3, 4, 8))
         self.assertIsNone(trial.error)
-        self.assertEqual(trial.worker.calls, [('bootstrap', 1000)])
+        self.assertEqual(trial.worker.calls, [('bootstrap', 400)])
         presses = [e for e in trial.recorder.events if e['event'] == 'gripper_startup_button']
         self.assertEqual(len(presses), 1)
 
     def test_power_off_needs_two_separate_a_presses(self):
         trial = self.exercise(phase='POWER_OFF', a=(3, 4, 5, 6, 7, 8, 10))
         self.assertIsNone(trial.error)
-        self.assertEqual(trial.worker.calls, [('bootstrap', 1000), ('bootstrap', 1000)])
+        self.assertEqual(trial.worker.calls, [('bootstrap', 400), ('bootstrap', 400)])
         self.assertEqual(trial.counters['tool_power_tx'], 1)
         self.assertEqual(trial.counters['gripper_init_open_tx'], 1)
 
     def test_single_held_a_restores_power_without_delayed_opening(self):
         trial = self.exercise(phase='POWER_OFF', a=range(3, 80))
         self.assertIsInstance(trial.error, TimeoutError)
-        self.assertEqual(trial.worker.calls, [('bootstrap', 1000)])
+        self.assertEqual(trial.worker.calls, [('bootstrap', 400)])
         self.assertEqual(trial.counters['tool_power_tx'], 1)
         self.assertEqual(trial.counters.get('gripper_init_open_tx', 0), 0)
 
@@ -198,7 +198,7 @@ class IntegratedLiveFlowTests(unittest.TestCase):
     def test_same_worker_continues_and_arm_starts_only_after_ready(self):
         trial = self.exercise()
         self.assertIsNone(trial.error)
-        self.assertEqual(trial.worker.calls, [('bootstrap', 1000)])
+        self.assertEqual(trial.worker.calls, [('bootstrap', 400)])
         phase = trial.metadata['gripper_startup']
         self.assertEqual(phase['result'], 'ready')
         self.assertGreater(trial.result['arm_tx'], 0)
@@ -208,7 +208,7 @@ class IntegratedLiveFlowTests(unittest.TestCase):
     def test_already_ready_does_not_open_again(self):
         trial = self.exercise(phase='READY')
         self.assertIsNone(trial.error)
-        self.assertNotIn(('bootstrap', 1000), trial.worker.calls)
+        self.assertNotIn(('bootstrap', 400), trial.worker.calls)
         self.assertEqual(trial.metadata['gripper_startup']['result'], 'ready')
 
     def test_ctrl_c_during_preparation_exits_with_no_arm_or_jaw_commands(self):
@@ -222,7 +222,7 @@ class IntegratedLiveFlowTests(unittest.TestCase):
     def test_initialization_a_held_into_live_mode_cannot_open_again(self):
         trial = self.exercise(a_hold_until=10)
         self.assertIsNone(trial.error)
-        self.assertEqual(trial.worker.calls, [('bootstrap', 1000)])
+        self.assertEqual(trial.worker.calls, [('bootstrap', 400)])
         self.assertGreater(trial.result['arm_tx'], 0)
         self.assertEqual(trial.metadata['gripper_init_open_tx'], 1)
 

@@ -133,7 +133,7 @@ class ColdWorkerTests(unittest.TestCase):
                    for x in events)
 
     def bootstrap(self, worker):
-        request = worker.submit_bootstrap(deadline_ns=time.monotonic_ns() + 2_000_000_000)
+        request = worker.submit_bootstrap(400, deadline_ns=time.monotonic_ns() + 2_000_000_000)
         events = self.until(worker, lambda es: self.has(es, 'gripper_bootstrap_result', request))
         result = next(e for e in events if e['event'] == 'gripper_bootstrap_result'
                       and e['request_id'] == request)
@@ -182,7 +182,7 @@ class ColdWorkerTests(unittest.TestCase):
         ready.close()
         worker = GripperWorker({})
         with self.assertRaises(PermissionError):
-            worker.submit_bootstrap(deadline_ns=time.monotonic_ns() + 1_000_000_000)
+            worker.submit_bootstrap(400, deadline_ns=time.monotonic_ns() + 1_000_000_000)
         for value in (1, 'true', None):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 GripperWorker({'gripper_cold_start': value})
@@ -206,7 +206,7 @@ class ColdWorkerTests(unittest.TestCase):
         self.assertFalse(second['supply_write_attempted'])
         request = worker.submit(1, deadline_ns=time.monotonic_ns() + 1_000_000_000)
         self.until(worker, lambda es: self.has(es, 'gripper_completed', request))
-        self.assertEqual(self.writes(worker), [('set_voltage', 2), ('set_position', 1000), ('set_position', 1)])
+        self.assertEqual(self.writes(worker), [('set_voltage', 2), ('set_position', 400), ('set_position', 1)])
 
     def test_stale_ready_cache_after_power_off_still_requires_second_a_open(self):
         worker, metadata = self.worker(voltage=0, ready=True)
@@ -220,7 +220,7 @@ class ColdWorkerTests(unittest.TestCase):
             worker.submit(1, deadline_ns=time.monotonic_ns() + 1_000_000_000)
         second, _ = self.bootstrap(worker)
         self.assertEqual(second['phase'], 'READY')
-        self.assertEqual(self.writes(worker), [('set_voltage', 2), ('set_position', 1000)])
+        self.assertEqual(self.writes(worker), [('set_voltage', 2), ('set_position', 400)])
 
     def test_twelve_volt_unknown_survives_idle_then_first_a_opens_once(self):
         worker, metadata = self.worker()
@@ -232,7 +232,7 @@ class ColdWorkerTests(unittest.TestCase):
             worker.submit(1, deadline_ns=time.monotonic_ns() + 1_000_000_000)
         result, _ = self.bootstrap(worker)
         self.assertEqual(result['phase'], 'READY')
-        self.assertEqual(self.writes(worker), [('set_position', 1000)])
+        self.assertEqual(self.writes(worker), [('set_position', 400)])
 
     def test_already_ready_connect_and_bootstrap_have_no_extra_jaw_or_supply_write(self):
         worker, metadata = self.worker(ready=True)
@@ -246,7 +246,7 @@ class ColdWorkerTests(unittest.TestCase):
 
     def test_expired_request_and_epoch_cancel_never_write_or_hold_unknown(self):
         worker, _ = self.worker()
-        request = worker.submit_bootstrap(deadline_ns=time.monotonic_ns() - 1)
+        request = worker.submit_bootstrap(400, deadline_ns=time.monotonic_ns() - 1)
         self.until(worker, lambda es: self.has(es, 'gripper_cancelled', request))
         hold = worker.cancel_pending(hold=True)
         self.until(worker, lambda es: self.has(es, 'gripper_cancelled', hold))
@@ -255,14 +255,14 @@ class ColdWorkerTests(unittest.TestCase):
 
     def test_expiry_during_fresh_status_read_cannot_write(self):
         worker, _ = self.worker(voltage_read_delay_s=.12)
-        request = worker.submit_bootstrap(deadline_ns=time.monotonic_ns() + 30_000_000)
+        request = worker.submit_bootstrap(400, deadline_ns=time.monotonic_ns() + 30_000_000)
         self.until(worker, lambda es: self.has(es, 'gripper_cancelled', request))
         worker.close(hold=True)
         self.assertEqual(self.writes(worker), [])
 
     def test_cancel_during_supply_call_never_adds_a_delayed_open(self):
         worker, _ = self.worker(voltage=0, voltage_write_delay_s=.2)
-        request = worker.submit_bootstrap(deadline_ns=time.monotonic_ns() + 1_000_000_000)
+        request = worker.submit_bootstrap(400, deadline_ns=time.monotonic_ns() + 1_000_000_000)
         self.until(worker, lambda es: self.has(es, 'gripper_started', request))
         worker.cancel_pending(hold=True)
         events = self.until(worker, lambda es: self.has(es, 'gripper_bootstrap_result', request))
@@ -293,7 +293,7 @@ class ColdWorkerTests(unittest.TestCase):
                 self.assertFalse(result['supply_write_attempted'])
                 self.assertTrue(result['error'])
                 worker.close(hold=True)
-                self.assertEqual(self.writes(worker), [('set_position', 1000)])
+                self.assertEqual(self.writes(worker), [('set_position', 400)])
 
     def test_unknown_after_jaw_command_times_out_instead_of_becoming_ready(self):
         worker, _ = self.worker(never_ready=True)
@@ -302,7 +302,7 @@ class ColdWorkerTests(unittest.TestCase):
         self.assertIn('1.5s', result['error'])
         self.assertTrue(result['jaw_write_succeeded'])
         worker.close(hold=True)
-        self.assertEqual(self.writes(worker), [('set_position', 1000)])
+        self.assertEqual(self.writes(worker), [('set_position', 400)])
 
     def test_ready_feedback_loss_is_a_fault_not_another_cold_start(self):
         worker, _ = self.worker(ready=True, lose_ready=True)
@@ -317,7 +317,7 @@ class ColdWorkerTests(unittest.TestCase):
         # either ordering must fault before any write.
         if not worker._failure:
             try:
-                worker.submit_bootstrap(deadline_ns=time.monotonic_ns() + 1_000_000_000)
+                worker.submit_bootstrap(400, deadline_ns=time.monotonic_ns() + 1_000_000_000)
             except RuntimeError:
                 pass
         self.until(worker, lambda es: self.has(es, 'gripper_fault'))

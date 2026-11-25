@@ -29,6 +29,9 @@ class FakeXrSdk:
     def get_left_trigger(self):
         return self._get("left_trigger", .6)
 
+    def get_left_controller_pose(self):
+        return self._get("left_pose", [.1, .2, .3, 0, 0, 0, 1])
+
     def get_X_button(self):
         return self._get("left_x", True)
 
@@ -109,6 +112,23 @@ class LeftRecordingInputTests(unittest.TestCase):
         self.assertFalse(controls["valid"])
         self.assertFalse(controls["x"])
         self.assertIn("timestamp changed", controls["error"])
+
+    def test_home_read_retries_a_forward_timestamp_change(self):
+        timestamps = iter([100, 200, 200, 200])
+        source, _ = self.source(timestamp=lambda: next(timestamps))
+        controls = source.read_left_controls(for_return_home=True)
+        self.assertTrue(controls["valid"])
+        self.assertEqual(controls["timestamp_ns"], 200)
+        self.assertEqual(controls["return_home_pose"], (.1, .2, .3, 0, 0, 0, 1))
+
+    def test_home_read_reports_only_forward_conflicts_as_transient(self):
+        for values, transient in (([100, 200, 200, 300, 300, 400], True), ([200, 100], False)):
+            with self.subTest(values=values):
+                timestamps = iter(values)
+                source, _ = self.source(timestamp=lambda: next(timestamps))
+                controls = source.read_left_controls(for_return_home=True)
+                self.assertFalse(controls["valid"])
+                self.assertIs(controls.get("coherence_miss", False), transient)
 
     def test_failed_second_timestamp_read_keeps_first_raw_stream_timestamp(self):
         timestamps = iter([100, RuntimeError("second timestamp unavailable")])

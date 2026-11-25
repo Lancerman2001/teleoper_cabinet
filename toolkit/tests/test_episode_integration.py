@@ -15,6 +15,30 @@ from teleop_toolkit.simulation import SimulatedRobot
 
 
 class EpisodeIntegrationTests(unittest.TestCase):
+    def test_read_only_recording_stop_returns_without_any_actuator_call(self):
+        config = load_config()
+        config['recording']['episodes'] = dict(enabled=True, stop_session_on_trigger=True)
+        robot = SimulatedRobot(motion_enabled=False)
+        cutoffs = []
+        class Episodes:
+            status = dict(state='RECORDING', mode='rgb', session_stop_requested=True)
+            def __init__(self, *args):pass
+            def observe(self, *args):pass
+            def request_stop(self, **kwargs):cutoffs.append(kwargs)
+            def close(self, **kwargs):pass
+        source = SimpleNamespace(connect=lambda:None, read_left_controls=lambda:{'valid':False},
+            read=lambda:None, close=lambda:None)
+        module = SimpleNamespace(RealManBackend=lambda *args, **kwargs:robot, XrSource=lambda:source)
+        with tempfile.TemporaryDirectory() as temporary:
+            config['recording']['root'] = temporary
+            with patch.dict('sys.modules', {'teleop_toolkit.hardware':module,
+                'teleop_toolkit.episode_recording':SimpleNamespace(EpisodeRecorder=Episodes)}), \
+                 patch('sys.stdout', new_callable=io.StringIO):
+                result = run_record_only(config, seconds=1.)
+        self.assertEqual(result['result'], 'recording_stop')
+        self.assertEqual(len(cutoffs), 1)
+        self.assertEqual(robot.arm_tx+robot.gripper_tx+robot.stop_count, 0)
+
     def test_recording_time_uses_joint_query_not_slow_peripheral_interval(self):
         snapshot = SimpleNamespace(read_started_ns=100, read_finished_ns=900,
                                    joint_read_started_ns=100, joint_read_finished_ns=120)
@@ -40,13 +64,14 @@ class EpisodeIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "OpenCV"):
             validate_config(config)
 
-    def test_recording_hold_configuration_requires_a_deliberate_positive_interval(self):
+    def test_recording_configuration_rejects_invalid_task_folders(self):
         config = load_config()
-        config["recording"]["episodes"] = {"enabled": True, "start_hold_ms": 1000}
+        config["recording"]["episodes"] = {"enabled": True}
+        config["recording"]["task_name"] = "抓取杯子"
         validate_config(config)
-        for value in (0, 499, 3001, True, "1000", float("nan")):
-            config["recording"]["episodes"]["start_hold_ms"] = value
-            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "start_hold_ms"):
+        for value in ("", "..", "../other", "/tmp/task", "a/b", "a\\b", True, None, 1000):
+            config["recording"]["task_name"] = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "task_name"):
                 validate_config(config)
 
     def test_read_only_entry_records_joints_and_left_keys_without_right_pose_or_actuators(self):

@@ -73,8 +73,8 @@ class Worker:
         return dict(event=name, request_id=request['id'], kind=request['kind'],
                     pc_monotonic_ns=self.clock.monotonic_ns(), **kw)
 
-    def submit_bootstrap(self, *, deadline_ns):
-        return self.submit_request('bootstrap', 1000, deadline_ns)
+    def submit_bootstrap(self, position, *, deadline_ns):
+        return self.submit_request('bootstrap', position, deadline_ns)
 
     def submit(self, position, *, deadline_ns):
         return self.submit_request('move', position, deadline_ns)
@@ -163,7 +163,7 @@ class StartupRuntimeTests(unittest.TestCase):
     def test_unknown_first_b_is_ignored_then_a_initializes_then_b_can_close(self):
         t=self.run_test(a=(5,),b=(3,7,12))
         self.assertIsNone(t.error)
-        self.assertEqual(t.worker.calls,[('bootstrap',1000),('move',1)])
+        self.assertEqual(t.worker.calls,[('bootstrap',400),('move',1)])
         self.assertEqual(t.meta['gripper_init_open_tx'],1)
         self.assertEqual(t.meta['gripper_tx'],2)
         self.assertTrue(any(e.get('reason')=='b_ignored_until_initialized' for e in t.events))
@@ -172,7 +172,7 @@ class StartupRuntimeTests(unittest.TestCase):
     def test_power_off_requires_two_distinct_a_actions_before_b(self):
         t=self.run_test(phase='POWER_OFF',a=(5,14),b=(3,11,24))
         self.assertIsNone(t.error)
-        self.assertEqual(t.worker.calls,[('bootstrap',1000),('bootstrap',1000),('move',1)])
+        self.assertEqual(t.worker.calls,[('bootstrap',400),('bootstrap',400),('move',1)])
         self.assertEqual(t.meta['tool_power_tx'],1)
         self.assertEqual(t.meta['gripper_init_open_tx'],1)
         self.assertEqual(t.meta['gripper_tx'],2)
@@ -181,7 +181,7 @@ class StartupRuntimeTests(unittest.TestCase):
         idle=self.run_test(phase='READY')
         self.assertEqual(idle.worker.calls,[])
         active=self.run_test(phase='READY',a=(5,),b=(12,))
-        self.assertEqual(active.worker.calls,[('move',1000),('move',1)])
+        self.assertEqual(active.worker.calls,[('move',400),('move',1)])
         self.assertNotIn('tool_power_tx',active.meta)
         self.assertNotIn('gripper_init_open_tx',active.meta)
 
@@ -204,7 +204,7 @@ class StartupRuntimeTests(unittest.TestCase):
 
     def test_restart_requires_release_and_no_held_button_is_replayed(self):
         t=self.run_test(restart_at=5,a=(5,6,7,14))
-        self.assertEqual(t.worker.calls,[('bootstrap',1000)])
+        self.assertEqual(t.worker.calls,[('bootstrap',400)])
         self.assertGreaterEqual(t.worker.cancel_count,1)
 
     def test_normal_arm_runtime_rejects_cold_mode_before_constructing_hardware(self):

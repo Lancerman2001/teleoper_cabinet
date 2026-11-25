@@ -6,6 +6,10 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+from .camera_profiles import validate_camera_serials
+from .stop_monitor import MAX_STOP_CONFIRMATION_TIMEOUT_S
+from .recording_paths import task_name as validate_task_name, task_root
+
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "config.yaml"
 
@@ -24,6 +28,8 @@ def load_config(path=DEFAULT_CONFIG):
     config["_config_path"] = str(path)
     root = Path(config["recording"]["root"]).expanduser()
     config["recording"]["root"] = str((path.parent / root).resolve() if not root.is_absolute() else root)
+    if "task_name" in config["recording"]:
+        task_root(config["recording"]["root"], config["recording"]["task_name"])
     return config
 
 
@@ -138,6 +144,41 @@ def validate_config(config, motion=False):
     arm_enabled = config["control"].get("arm_enabled", True)
     if type(arm_enabled) is not bool:
         errors.append("control.arm_enabled 必须为布尔值")
+    initial = config['control'].get('initial_position', {})
+    if not isinstance(initial, dict) or type(initial.get('enabled', False)) is not bool:
+        errors.append('control.initial_position 及 enabled 格式无效')
+    else:
+        return_on_grip = initial.get('return_on_left_grip', False)
+        if type(return_on_grip) is not bool:
+            errors.append('control.initial_position.return_on_left_grip 必须为布尔值')
+        elif return_on_grip and initial.get('enabled'):
+            episode_options = config['recording'].get('episodes', {})
+            fine_options = config['control'].get('fine', {})
+            if (not isinstance(fine_options, dict) or fine_options.get('enabled') is not True
+                    or not isinstance(episode_options, dict)
+                    or episode_options.get('enabled') is not True
+                    or episode_options.get('stop_session_on_trigger') is not True):
+                errors.append('左Grip回位要求启用摇杆输入与左Trigger结束录制')
+        if initial.get('enabled'):
+            if arm_enabled is not True or not free_workspace_trial:
+                errors.append('initial_position 要求启用机械臂的单次全功能遥操作')
+            try:
+                q = initial['joint_deg']
+                if (not isinstance(q, list) or len(q) != 6
+                        or any(isinstance(x, bool) or not isinstance(x, (int, float)) or not np.isfinite(x) for x in q)):
+                    raise ValueError()
+            except (KeyError, TypeError, ValueError):
+                errors.append('control.initial_position.joint_deg 要求六个有限关节角度，单位度')
+            episode_options = config['recording'].get('episodes', {})
+            if not isinstance(episode_options, dict) or episode_options.get('prewarm') is not True:
+                errors.append('initial_position 要求启用 recording.episodes.prewarm')
+        for key, default, low, high, integer in (
+                ('speed_percent', 5, 1, 10, True), ('timeout_s', 60, 1, 180, False),
+                ('tolerance_deg', .5, .01, 1., False)):
+            value = initial.get(key, default)
+            if (isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value)
+                    or not low <= value <= high or integer and type(value) is not int):
+                errors.append(f'control.initial_position.{key} 无效')
     gripper_startup = config["control"].get("gripper_startup_in_teleop", False)
     if type(gripper_startup) is not bool:
         errors.append("control.gripper_startup_in_teleop 必须为布尔值")
@@ -189,8 +230,10 @@ def validate_config(config, motion=False):
         fine_high_speed = fine.get('high_speed', False) is True
         # Explicit full-function profiles retain separate fine/coarse caps.
         # Legacy profiles keep their existing admission and rate limits.
-        fine_linear_cap = .08 if speed_experiment is True else (.06 if fine_high_speed else .04)
-        fine_angular_cap = 30. if speed_experiment is True else 24.
+        fine_linear_cap = .32 if speed_experiment is True else (.06 if fine_high_speed else .04)
+        fine_angular_cap = 120. if speed_experiment is True else 24.
+        fine_position_lead_cap = .008 if speed_experiment is True else .005
+        fine_orientation_lead_cap = 5. if speed_experiment is True else 3.
         if fine.get('enabled', False):
             if config['control'].get('backend') != 'joint' or arm_enabled is not True:
                 errors.append('拨杆精调要求joint后端且arm_enabled=true')
@@ -202,16 +245,16 @@ def validate_config(config, motion=False):
                 ('deadzone', .15, .01, .5), ('response_exponent', 2., 1., 4.),
                 ('linear_speed_m_s', .005, .0001, fine_linear_cap if full_function is True else .01),
                 ('j6_speed_deg_s', 3., .1, fine_angular_cap if full_function is True else 6.),
-                ('max_position_lead_m', .002, .0001, .005),
-                ('max_orientation_lead_deg', 2., .1, 3.)):
+                ('max_position_lead_m', .002, .0001, fine_position_lead_cap),
+                ('max_orientation_lead_deg', 2., .1, fine_orientation_lead_cap)):
             value = fine.get(key, default)
             if (isinstance(value, bool) or not isinstance(value, (int, float))
                     or not np.isfinite(value) or not low <= value <= high):
                 errors.append(f'control.fine.{key} 数值无效')
         for key, maximum in (('max_linear_speed_m_s', fine_linear_cap),
                              ('max_angular_speed_deg_s', fine_angular_cap),
-                             ('max_joint_velocity_deg_s', 32. if speed_experiment is True else 24.),
-                             ('max_joint_step_deg', .64 if speed_experiment is True else .48)):
+                             ('max_joint_velocity_deg_s', 128. if speed_experiment is True else 24.),
+                             ('max_joint_step_deg', 2.56 if speed_experiment is True else .48)):
             if key not in fine:
                 continue
             if full_function is not True:
@@ -248,10 +291,11 @@ def validate_config(config, motion=False):
     unlimited_experiment_valid = (unlimited_budget is True
         and 'motion_budget_s' in config['control'] and experiment_budget is None)
     speed_experiment_allowed = (speed_experiment is True and full_function_allowed
-        and verify_before_speedup is True and (
+        and 'verify_stop_before_speedup' in config['control']
+        and type(verify_before_speedup) is bool and (
             unlimited_budget is False and experiment_budget_valid or unlimited_experiment_valid))
     if speed_experiment is True and not speed_experiment_allowed:
-        errors.append('control.speed_experiment 要求完整全功能试验、verify_stop_before_speedup=true'
+        errors.append('control.speed_experiment 要求完整全功能试验，并显式设置布尔值 verify_stop_before_speedup'
                       '；限时模式需0到60秒的正数预算，无限时模式需显式unlimited_motion_budget=true和motion_budget_s=null')
     if fine_high_speed and not full_function_allowed:
         errors.append('control.fine.high_speed 要求完整的 full_function_trial 配置和停稳保护')
@@ -304,10 +348,14 @@ def validate_config(config, motion=False):
         if (isinstance(joint_margin, bool) or not isinstance(joint_margin, (int, float))
                 or not np.isfinite(joint_margin) or joint_margin < 10):
             errors.append(f"{guard_name} 要求 safety.joint_limit_margin_deg 至少为 10 度")
-        if config["safety"].get("stop_confirmation_timeout_s") != 2:
-            errors.append(f"{guard_name} 要求 safety.stop_confirmation_timeout_s 为 2 秒")
+        stop_timeout = config["safety"].get("stop_confirmation_timeout_s")
+        if (isinstance(stop_timeout, bool) or not isinstance(stop_timeout, (int, float))
+                or not np.isfinite(stop_timeout)
+                or not 2 <= stop_timeout <= MAX_STOP_CONFIRMATION_TIMEOUT_S):
+            errors.append(f"{guard_name} 要求 safety.stop_confirmation_timeout_s 为 2 到 2.5 秒")
     if "stop_confirmation_timeout_s" in config["safety"]:
-        number("safety", "stop_confirmation_timeout_s", minimum=.12, maximum=2)
+        number("safety", "stop_confirmation_timeout_s", minimum=.12,
+               maximum=MAX_STOP_CONFIRMATION_TIMEOUT_S)
     number("safety", "ik_backtrack_steps", maximum=12, integer=True)
     if config["safety"].get("intent_policy", "hold") not in ("hold", "bounded"):
         errors.append("safety.intent_policy 只能为 hold 或 bounded")
@@ -390,6 +438,13 @@ def validate_config(config, motion=False):
     recording = config["recording"]
     if not isinstance(recording.get("root"), str) or not recording["root"].strip():
         errors.append("recording.root 无效")
+    elif "task_name" in recording:
+        try:
+            if recording["task_name"] is None:
+                raise ValueError("任务名不能为空")
+            validate_task_name(recording["task_name"])
+        except (ValueError, OSError, RuntimeError) as exc:
+            errors.append(f"recording.task_name 无效：{exc}")
     camera = recording.get("camera")
     if not isinstance(camera, dict):
         errors.append("recording.camera 必须为对象")
@@ -411,6 +466,16 @@ def validate_config(config, motion=False):
         enabled = episodes.get("enabled", False)
         if type(enabled) is not bool:
             errors.append("recording.episodes.enabled 必须为布尔值")
+        if type(episodes.get("stop_session_on_trigger", False)) is not bool:
+            errors.append("recording.episodes.stop_session_on_trigger 必须为布尔值")
+        if type(episodes.get("states_only_while_recording", False)) is not bool:
+            errors.append("recording.episodes.states_only_while_recording 必须为布尔值")
+        if episodes.get("states_only_while_recording") is True and enabled is not True:
+            errors.append("仅录制期间保存关节状态要求启用分段录制")
+        if type(episodes.get('prewarm', False)) is not bool:
+            errors.append('recording.episodes.prewarm 必须为布尔值')
+        if episodes.get('prewarm') is True and enabled is not True:
+            errors.append('相机预热要求启用分段录制')
         if episodes.get("mode", "rgb") not in ("rgb", "depth", "rgbd"):
             errors.append("recording.episodes.mode 只能为 rgb/depth/rgbd")
         if episodes.get("input_platform", "pico4u") != "pico4u":
@@ -420,7 +485,7 @@ def validate_config(config, motion=False):
         if enabled and cold_gripper_only:
             errors.append("夹爪冷启动专项不启用分段相机录制")
         limits = {"queue_size": (8, 2048, True), "input_timeout_ms": (50, 1000, False),
-                  "start_hold_ms": (500, 3000, False),
+                  "prewarm_s": (0.1, 10, False),
                   "reconnect_timeout_ms": (250, 10000, False),
                   "max_state_gap_ms": (1, 2000, False), "pairing_max_gap_ms": (1, 2000, False),
                   "close_timeout_s": (0.1, 10, False), "jpeg_quality": (1, 100, True),
@@ -447,6 +512,13 @@ def validate_config(config, motion=False):
                 value = rs_camera.get(key, default)
                 if (isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum):
                     errors.append(f"recording.episodes.camera.{key} 无效")
+        if 'cameras' in episodes:
+            try:
+                validate_camera_serials(episodes['cameras'])
+            except ValueError as exc:
+                errors.append(str(exc))
+            if isinstance(rs_camera, dict) and rs_camera.get('serial') is not None:
+                errors.append('配置多相机时，序列号统一填写在 recording.episodes.cameras')
     if errors:
         raise ValueError("配置检查失败：\n- " + "\n- ".join(errors))
     return config

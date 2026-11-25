@@ -1,6 +1,7 @@
 """Paired speed experiments through the live loop, with all device IO fake."""
 import io
 import json
+from copy import deepcopy
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ import numpy as np
 from teleop_toolkit import hardware
 from teleop_toolkit.math3d import matrix_to_quat
 from teleop_toolkit.runtime import run_live
+from teleop_toolkit.recording_paths import task_root
 from test_full_function_limits import FullLoopRobot, VirtualClock
 from test_speed_experiment import experiment_profile
 
@@ -51,9 +53,10 @@ class ExperimentSource:
 
 
 class ExperimentRobot(FullLoopRobot):
-    def __init__(self, clock, config, slow_stop=False):
+    def __init__(self, clock, config, slow_stop=False, slow_stop_s=1.6):
         super().__init__(clock, config)
         self.slow_stop = slow_stop
+        self.slow_stop_s = slow_stop_s
         self.first_stop_s = None
 
     def stop(self):
@@ -64,21 +67,30 @@ class ExperimentRobot(FullLoopRobot):
 
     def read(self, now_ns=None):
         if (self.slow_stop and self.first_stop_s is not None
-                and self.clock.monotonic() - self.first_stop_s < 1.1):
-            self.joint_deg[5] += .005
+                and self.clock.monotonic() - self.first_stop_s < self.slow_stop_s):
+            self.joint_deg[5] += .006
         return super().read(now_ns)
 
 
 class SpeedExperimentRuntimeTests(unittest.TestCase):
-    def exercise(self, *, slow_stop=False, budget=60, unlimited=False, seconds=1.7):
-        config = experiment_profile()
+    def exercise(self, *, slow_stop=False, slow_stop_s=1.6,
+                 budget=60, unlimited=False, seconds=1.7,
+                 startup_check=None, profile=None):
+        config = experiment_profile() if profile is None else deepcopy(profile)
+        if startup_check is not None:
+            config['control']['verify_stop_before_speedup'] = startup_check
         config['control']['motion_budget_s'] = None if unlimited else budget
         config['control']['unlimited_motion_budget'] = unlimited
         clock = VirtualClock()
-        robot = ExperimentRobot(clock, config['robot'], slow_stop)
+        robot = ExperimentRobot(clock, config['robot'], slow_stop, slow_stop_s)
+        robot.stop_confirmation_timeout_s = float(config['safety']['stop_confirmation_timeout_s'])
         source = ExperimentSource(config, clock)
         worker = MagicMock()
-        worker.start.return_value = {'simulation': True, 'bootstrap_phase': 'READY'}
+        worker.start.return_value = {
+            'simulation': True, 'bootstrap_phase': 'READY', 'tool_voltage_type': 2,
+            'state': dict(enable_state=1, status=1, error=0, mode=1,
+                          current_force=24, temperature=30, actpos=1000),
+        }
         worker.poll.return_value = worker.close.return_value = []
         episodes = MagicMock()
         episodes.status = {'state': 'IDLE', 'mode': 'rgb'}
@@ -99,7 +111,7 @@ class SpeedExperimentRuntimeTests(unittest.TestCase):
                     run_live(config, enable_motion=True, seconds=seconds)
                 except RuntimeError as exc:
                     error = str(exc)
-            session = next(Path(directory).glob('session-*'))
+            session = next(task_root(directory, config['recording'].get('task_name')).rglob('session-*'))
             metadata = json.loads((session / 'session.json').read_text())
             events = [json.loads(row) for row in (session / 'events.jsonl').read_text().splitlines()]
             rows = [json.loads(row) for row in (session / 'states.jsonl').read_text().splitlines()]
@@ -122,13 +134,22 @@ class SpeedExperimentRuntimeTests(unittest.TestCase):
         self.assertEqual(trial.metadata['gripper_tx'], 0)
 
     def test_slow_confirmed_stop_ends_trial_without_high_targets(self):
-        trial = self.exercise(slow_stop=True)
+        trial = self.exercise(slow_stop=True, seconds=2.3)
         self.assertIn('Speed experiment stop check failed: stop_too_slow', trial.error or '', trial.console)
         self.assertTrue(any(e['event'] == 'stop_confirmed' for e in trial.events))
         self.assertTrue(any(e['event'] == 'speedup_stop_check_failed' for e in trial.events))
         self.assertFalse(any(e['event'] == 'speedup_rates_enabled' for e in trial.events))
         self.assertFalse(any(r.get('control_mode') == 'fine' for r in trial.rows))
         self.assertTrue(trial.robot.closed and trial.source.closed)
+
+    def test_confirmed_stop_after_one_second_can_pass_the_new_startup_gate(self):
+        trial = self.exercise(slow_stop=True, slow_stop_s=1.1)
+        self.assertIsNone(trial.error, trial.console)
+        event = next(e for e in trial.events if e['event'] == 'speedup_stop_check_passed')
+        self.assertGreater(event['stop_elapsed_ms'], 1000.)
+        self.assertLessEqual(event['stop_elapsed_ms'], 1500.)
+        self.assertEqual(trial.metadata['speedup_stop_max_elapsed_ms'], 1500.)
+        self.assertIn('停稳须≤1.5秒', trial.console)
 
     def test_global_budget_cannot_be_reset_by_mode_or_grip_changes(self):
         trial = self.exercise(budget=.5)

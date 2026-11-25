@@ -2,26 +2,24 @@
 
 English | [简体中文](README-ZH.md)
 
-
-**Repository homepage:** the default main branch retains the v1.0.1 code. To use the v1.1.0 instructions below, download its release or run `git checkout v1.1.0` in your clone first.
-**v1.1.0 is the formal release based on the 1108 teleoperation setup.** It provides relative Cartesian control for a six-axis RealMan arm, joystick fine control, gripper operation, and segmented recording from one RealSense D435/D435i. The repository is private; downloads require repository access.
+**v1.1.1 updates the 1108 teleoperation setup.** It supports a six-axis RealMan arm, joystick fine control, gripper operation, and multi-camera RealSense RGB and depth recording. The repository is private; downloads require repository access.
 
 ## Versions and downloads
 
 | Version | Download | Summary |
 |---|---|---|
-| **v1.1.0 — Recommended stable · Latest** | [Source ZIP](https://github.com/Lancerman2001/teleoper_cabinet/archive/refs/tags/v1.1.0.zip) · [Release](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.1.0) | 1108 operation flow, startup positioning and camera prewarm, task-based sessions, joystick control, unlimited and optional 60-second profiles |
-| v1.1.0-preview.1 — Archived preview | [Original preview source](https://github.com/Lancerman2001/teleoper_cabinet/archive/refs/tags/v1.1.0-preview.1.zip) | Historical preview snapshot; its tag is retained |
+| **v1.1.1 — Latest** | [Source ZIP](https://github.com/Lancerman2001/teleoper_cabinet/archive/refs/tags/v1.1.1.zip) · [Release](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.1.1) | Multi-camera RGB-D, date folders, single-press return home, and offline dual-RGB export |
+| v1.1.0 — Previous stable | [Source ZIP](https://github.com/Lancerman2001/teleoper_cabinet/archive/refs/tags/v1.1.0.zip) · [Release](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.1.0) | 1108 operation flow, startup positioning and camera prewarm, task-based sessions, joystick control, unlimited and optional 60-second profiles |
 | v1.0.1 — Previous stable | [Source ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.1/teleoper_cabinet-1.0.1.zip) · [Release](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.1) | Confirmed speed profiles, continuous World Z, reversed J6 mapping |
 | v1.0.0 | [Original source](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.0/teleoper_cabinet-1.0.0.zip) · [Release](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.0) | Original published baseline |
 
-Historical tags and downloads for v1.0.1 and v1.0.0 are unchanged. For setup dependencies, see [ENVIRONMENT.md](https://github.com/Lancerman2001/teleoper_cabinet/blob/v1.1.0/docs/ENVIRONMENT.md); for scope and deployment checks, see [VALIDATION.md](https://github.com/Lancerman2001/teleoper_cabinet/blob/v1.1.0/docs/VALIDATION.md).
+Historical tags and downloads for v1.0.1 and v1.0.0 are unchanged. For setup dependencies, see [ENVIRONMENT.md](docs/ENVIRONMENT.md); for scope and deployment checks, see [VALIDATION.md](docs/VALIDATION.md).
 
-## v1.1.0 operation
+## v1.1.1 operation
 
 The default full-function entry uses the unlimited profile. The optional 60-second profile shares its time budget across movement, pauses, and mode changes.
 
-Published YAML files are portable templates. Before operating real hardware, copy the profiles, set the local controller address and workspace, verify the tool and axis directions, and set camera details as needed. Templates use the documentation-only address 192.0.2.1, leave the camera serial unset, and keep site confirmations disabled. Do not enable motion until the physical emergency stop and deployment settings have been checked.
+Published YAML files are portable templates. Before operating real hardware, copy the profiles, set the local controller address and workspace, verify the tool and axis directions, and configure the initial joint position and camera serials. Templates use the documentation-only address 192.0.2.1, leave the camera serial unset, and keep site confirmations disabled. Do not enable motion until the physical emergency stop and deployment settings have been checked.
 
 ## Local configuration
 
@@ -33,7 +31,7 @@ cp toolkit/config.full-function.60s.yaml toolkit/config.full-function.60s.local.
 cp toolkit/config.normal-restore.yaml toolkit/config.normal-restore.local.yaml
 ~~~
 
-Edit the local YAML files for the deployment. In the full-function profile, set control.one_shot_restore_config to config.normal-restore.local.yaml. Keep local files private; *.local.yaml files are ignored by Git.
+Edit the local YAML files for the deployment. In the full-function profile, set `control.one_shot_restore_config` to `config.normal-restore.local.yaml`. Under `recording.episodes.cameras`, map `cam1` to the wrist camera and `cam2` to the fixed camera with their actual serials. With both entries configured, the launcher selects both by default. Use `--cam1` or `--cam2` to select a subset. Git ignores the local profile files.
 
 Prepare a fresh configuration without connecting to devices, then start the unlimited profile:
 
@@ -48,7 +46,7 @@ Use the 60-second profile when needed:
 ./full_test.sh --template "$PWD/toolkit/config.full-function.60s.local.yaml"
 ~~~
 
-After the terminal confirmation, choose a task from 0 to 9. The arm moves once to the configured initial joint position at 5% speed; startup waits for position and stability feedback. The camera warms up for two seconds, and warmup frames are discarded. These steps happen before teleoperation and do not consume the optional 60-second motion budget.
+After the terminal confirmation, choose a task from 0 to 9. The arm moves once to the configured initial joint position at 5% speed; startup waits for position and stability feedback. The selected cameras warm up for two seconds. The recorder discards warmup frames. These steps happen before teleoperation and do not consume the optional 60-second motion budget.
 
 ## Controller mapping
 
@@ -63,26 +61,32 @@ After the terminal confirmation, choose a task from 0 to 9. The arm moves once t
 | Left stick up / down | World +Z / -Z |
 | Left stick left / right | Tool Y direction |
 | Left Trigger | Start a recording segment; press again to stop, save and exit |
-| Left X | While idle, cycle RGB, depth, and RGB plus depth |
-| Left Grip | Does not start recording |
+| Left X | While idle, cycle RGB plus depth → RGB → depth → RGB plus depth |
+| Left Grip | Press once to return to the configured initial position after the arm stops |
 
-In joystick mode, each stick contributes at most one selected axis; the two sticks can be combined. Coarse-follow limits are 60 mm/s and 18 deg/s. Joystick limits are 80 mm/s and 30 deg/s for J6. These are software command limits, not certified physical stopping limits. The normal Grip-release stop confirmation remains enabled.
+In joystick mode, each stick contributes at most one selected axis; the two sticks can be combined. Coarse-follow limits are 60 mm/s and 18 deg/s. Joystick command limits are 320 mm/s for translation and 120 deg/s for J6. Actual tracking speed depends on controller feedback. The normal Grip-release stop confirmation remains enabled.
 
 ## Recording and offline tools
 
-A session is assigned to the selected task directory. Recording starts only when the operator presses left Trigger. State rows before recording are discarded from the episode. A session contains metadata and events; each segment contains episode metadata, states, and the selected image streams.
+The recorder stores each session under `<recording.root>/<task>/MMDD/session-*/` using the Beijing date at session start. The full-function profiles default to RGB plus depth at 640×480 and 30 Hz per configured stream. Named streams are saved separately as `rgb_cam1/`, `depth_cam1/`, `rgb_cam2/`, and `depth_cam2/` when both cameras are selected. Recording starts only when the operator presses left Trigger. State rows before recording are discarded from the episode. A session contains metadata and events; each segment contains episode metadata, states, and the selected image streams.
 
 Align an existing episode and optionally render a review video:
 
 ~~~bash
-./teleop.sh align-episode /path/to/session/episodes/episode
+./teleop.sh align-episode /path/to/session/episodes/episode --multiview
 ./make_review_video.sh /path/to/session/episodes/episode
 ~~~
 
-Offline checks do not drive the arm:
+For a completed dual-RGB door-opening recording, use the fixed-gripper exporter in a separate Python environment with LeRobot 0.7.0. It generates a 15 Hz dataset with six measured joint angles and six joint targets. The exporter supports `--date MMDD` and `--trim-start-s` for one explicitly selected recording.
 
 ~~~bash
-./teleop.sh verify --report /tmp/teleop-1.1.0-verification.json
+PYTHONPATH="$PWD/toolkit" python -m teleop_toolkit.lerobot_export /path/to/open_door /path/to/new_dataset
 ~~~
 
-Offline checks cannot validate physical stop performance, workspace safety, or headset and robot communication. See [VALIDATION.md](https://github.com/Lancerman2001/teleoper_cabinet/blob/v1.1.0/docs/VALIDATION.md) before deployment.
+Run the offline verification before deployment.
+
+~~~bash
+./teleop.sh verify --report /tmp/teleop-1.1.1-verification.json
+~~~
+
+Offline checks cannot validate physical stop performance, workspace safety, or headset and robot communication. See [VALIDATION.md](docs/VALIDATION.md) before deployment.

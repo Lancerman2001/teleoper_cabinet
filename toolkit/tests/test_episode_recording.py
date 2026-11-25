@@ -9,7 +9,9 @@ import unittest
 
 import numpy as np
 
+from teleop_toolkit.config import load_config
 from teleop_toolkit.episode_recording import EpisodeRecorder, _EpisodeWriter, _WarmupTracker
+from teleop_toolkit.trial_launcher import DEFAULT_TEMPLATE
 
 
 @dataclass
@@ -37,7 +39,8 @@ class FakeCapture:
         if self.config.get("start_error"):
             raise RuntimeError("synthetic start failure")
         return {"synthetic": True, "pid": os.getpid(), "mode": self.mode,
-                "depth_scale_m": .001, "hardware_synchronized": False}
+                "depth_scale_m": .001, "hardware_synchronized": False,
+                "device": {"serial": self.config.get("serial")}}
 
     def read(self, timeout_ms=100):
         time.sleep(self.config.get("read_delay_s", .01))
@@ -326,17 +329,10 @@ class WorkerTests(unittest.TestCase):
         self.left(recorder, first + 2000)
         self.assertTrue(recorder.status["input_ready"])
 
-    def hold_left_to_start(self, recorder, *, first=10000):
-        started = time.monotonic()
-        stamp = first
-        while time.monotonic() - started < 1.05:
-            status = self.left(recorder, stamp, grip=1)
-            self.assertEqual(status["state"], "IDLE")
-            self.assertIsNone(status["path"])
-            stamp += 1000
-            time.sleep(.02)
-        self.assertTrue(recorder.status["start_release_required"])
-        return self.left(recorder, stamp)
+    def trigger_to_start(self, recorder, *, first=10000):
+        status = self.left(recorder, first, trigger=1)
+        self.assertEqual(status["state"], "STARTING")
+        return self.left(recorder, first + 1000)
 
     def test_implicit_default_rgb_and_programmatic_explicit_mode_before_vr(self):
         recorder = EpisodeRecorder({}, self.directory.name, {}, camera_factory=FakeCapture)
@@ -351,17 +347,55 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(metadata["mode"], "depth")
         self.assertIsNone(metadata["xr_connection_generation"])
 
-    def test_initial_connection_consumes_held_keys_and_x_cycles_back_to_rgb(self):
-        recorder = self.recorder(mode="depth")
+    def test_two_named_cameras_write_independent_frames_with_shared_joint_states(self):
+        options = load_config(DEFAULT_TEMPLATE)["recording"]["episodes"]
+        self.assertEqual((options["mode"], options["camera"]["fps"]), ("rgbd", 30))
+        cameras = {"cam1": "001", "cam2": "002"}
+        recorder = self.recorder(**dict(options, cameras=cameras, prewarm_s=.1))
+        recorder.prewarm_camera()
+        self.until(recorder, lambda status: status["camera_state"] == "READY")
+        self.connect_left(recorder)
+        self.assertEqual(recorder.status["mode"], "rgbd")
+        self.assertTrue(recorder.request_start())
+        status = self.until(recorder, lambda s: all(s["counts"].get(k, 0) >= 12 for k in ("rgb", "depth")), feed=True)
+        episode = Path(status["path"])
+        recorder.request_stop()
+        self.until(recorder, lambda status: status["state"] == "IDLE")
+        manifest = json.loads((episode / "episode.json").read_text())
+        self.assertEqual({key: value["device"]["serial"] for key, value in manifest["cameras"].items()}, cameras)
+        frames = read_rows(episode / "frames.jsonl")
+        states = read_rows(episode / "states.jsonl")
+        folders = set()
+        for key in manifest["camera_stream_counts"]:
+            camera_id, stream = key.split("/")
+            folder = f"{stream}_{camera_id}"
+            folders.add(folder)
+            view = [frame for frame in frames if frame["camera_id"] == camera_id and frame["stream"] == stream]
+            self.assertGreaterEqual(len(view), 5)
+            self.assertEqual([frame["stream_index"] for frame in view], list(range(len(view))))
+            self.assertTrue(all(frame["file"].startswith(f"{folder}/") and
+                                (episode / frame["file"]).is_file() for frame in view))
+            paired = [frame for frame in view if frame["pairing"]["status"] == "interpolated_PC_timestamp_estimate"]
+            self.assertTrue(paired)
+            for frame in paired:
+                left, right = [states[i]["state_timestamp_ns"] for i in frame["pairing"]["state_indices"]]
+                self.assertLessEqual(left, frame["timestamp_ns"])
+                self.assertGreaterEqual(right, frame["timestamp_ns"])
+        expected_folders = {"rgb_cam1", "rgb_cam2", "depth_cam1", "depth_cam2"}
+        self.assertEqual(folders, expected_folders)
+        self.assertEqual({path.name for path in episode.iterdir() if path.is_dir()}, expected_folders)
+
+    def test_initial_connection_keeps_rgbd_default_and_x_cycles_from_rgbd(self):
+        recorder = self.recorder(mode="rgbd")
         self.left(recorder, 1000)
         status = self.left(recorder, 2000, grip=1, x=1)
-        self.assertEqual(status["mode"], "rgb")
+        self.assertEqual(status["mode"], "rgbd")
         self.assertEqual(status["state"], "IDLE")
         self.assertFalse(status["input_ready"])
         self.assertEqual(status["xr_connection_generation"], 1)
         self.left(recorder, 3000, grip=1, x=1)
-        self.assertEqual(recorder.status["mode"], "rgb")
-        for stamp, expected in ((5000, "depth"), (7000, "rgbd"), (9000, "rgb")):
+        self.assertEqual(recorder.status["mode"], "rgbd")
+        for stamp, expected in ((5000, "rgb"), (7000, "depth"), (9000, "rgbd")):
             self.left(recorder, stamp - 1000)
             status = self.left(recorder, stamp, x=1)
             self.assertEqual(status["mode"], expected)
@@ -369,7 +403,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(recorder.status["xr_connection_generation"], 1)
 
     def test_short_invalid_and_single_reordered_timestamp_do_not_reset_mode(self):
-        recorder = self.recorder()
+        recorder = self.recorder(mode="rgb")
         self.connect_left(recorder)
         self.left(recorder, 4000, x=1)
         self.assertEqual(recorder.status["mode"], "depth")
@@ -389,20 +423,20 @@ class WorkerTests(unittest.TestCase):
         recorder.xr_stream.last_progress_ns = time.monotonic_ns() - 1_000_000_001
         recorder.observe(None)
         self.assertFalse(recorder.status["xr_stream_online"])
-        self.assertEqual(recorder.status["mode"], "depth")
+        self.assertEqual(recorder.status["mode"], "rgb")
         status = self.left(recorder, 5000, x=1, grip=1)
-        self.assertEqual((status["xr_connection_generation"], status["mode"]), (2, "rgb"))
+        self.assertEqual((status["xr_connection_generation"], status["mode"]), (2, "rgbd"))
         self.assertFalse(status["input_ready"])
         self.left(recorder, 6000, x=1, grip=1)
         self.assertEqual(recorder.status["state"], "IDLE")
         self.left(recorder, 7000)
         self.left(recorder, 8000, x=1)
-        self.assertEqual(recorder.status["mode"], "depth")
+        self.assertEqual(recorder.status["mode"], "rgb")
         self.left(recorder, 9000)
-        self.assertEqual(recorder.status["mode"], "depth", "same connection must not reset again")
+        self.assertEqual(recorder.status["mode"], "rgb", "same connection must not reset again")
 
     def test_two_low_epoch_samples_reset_once_but_one_low_sample_does_not(self):
-        recorder = self.recorder()
+        recorder = self.recorder(mode="rgb")
         self.connect_left(recorder)
         self.left(recorder, 4000, x=1)
         self.left(recorder, 100)
@@ -427,17 +461,17 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(recorder.status["state"], "SAVING")
         status = self.left(recorder, 6000, grip=1, x=1)
         self.assertEqual(status["state"], "SAVING")
-        self.assertEqual(status["mode"], "depth")
-        self.assertTrue(status["pending_rgb_reset"])
-        status = self.until(recorder, lambda s: s["state"] == "IDLE")
         self.assertEqual(status["mode"], "rgb")
-        self.assertFalse(status["pending_rgb_reset"])
+        self.assertTrue(status["pending_mode_reset"])
+        status = self.until(recorder, lambda s: s["state"] == "IDLE")
+        self.assertEqual(status["mode"], "rgbd")
+        self.assertFalse(status["pending_mode_reset"])
         self.assertFalse(status["input_ready"])
         self.assertEqual(status["last_result"], "incomplete")
         self.assertEqual(status["episode_results"]["incomplete"], 1)
         self.assertTrue(status["recording_failed_ever"])
         metadata = json.loads((old_path / "episode.json").read_text())
-        self.assertEqual(metadata["mode"], "depth")
+        self.assertEqual(metadata["mode"], "rgb")
         self.assertEqual(metadata["xr_connection_generation"], 1)
         self.assertEqual(metadata["end_reason"], "xr_connection_lost")
         self.assertTrue(metadata["interrupted"])
@@ -449,10 +483,10 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(recorder.status["state"], "IDLE")
         self.left(recorder, 8000)
         self.left(recorder, 9000, x=1)
-        self.assertEqual(recorder.status["mode"], "depth")
+        self.assertEqual(recorder.status["mode"], "rgb")
 
     def test_epoch_change_during_start_cancels_before_ready_and_preserves_old_mode(self):
-        recorder = self.recorder(camera={"start_delay_s": .2})
+        recorder = self.recorder(mode="rgb", camera={"start_delay_s": .2})
         self.connect_left(recorder)
         self.left(recorder, 4000, x=1)
         self.left(recorder, 5000)
@@ -461,7 +495,7 @@ class WorkerTests(unittest.TestCase):
         status = self.left(recorder, 200, grip=1, x=1)
         self.assertEqual(status["state"], "SAVING")
         self.assertEqual(status["mode"], "depth")
-        self.assertTrue(status["pending_rgb_reset"])
+        self.assertTrue(status["pending_mode_reset"])
         status = self.until(recorder, lambda s: s["state"] == "IDLE")
         self.assertEqual(status["mode"], "rgb")
         metadata = json.loads((Path(status["path"]) / "episode.json").read_text())
@@ -472,7 +506,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(metadata["result"], "incomplete")
 
     def test_normal_left_stop_preserves_selection_for_next_episode_same_connection(self):
-        recorder = self.recorder()
+        recorder = self.recorder(mode="rgb")
         self.connect_left(recorder)
         self.left(recorder, 4000, x=1)
         self.left(recorder, 5000)
@@ -485,22 +519,15 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(status["last_result"], "completed")
         self.assertEqual(status["xr_connection_generation"], 1)
         self.left(recorder, 7000)
-        # Keep the old path for status comparison; the deliberate gesture
-        # must still stay IDLE until release even after a previous episode.
-        started = time.monotonic()
-        stamp = 8000
-        while time.monotonic() - started < 1.05:
-            self.assertEqual(self.left(recorder, stamp, grip=1)["state"], "IDLE")
-            stamp += 1000
-            time.sleep(.02)
-        self.assertTrue(recorder.status["start_release_required"])
-        self.left(recorder, stamp)
+        old_path = status["path"]
+        self.trigger_to_start(recorder, first=8000)
         self.until(recorder, lambda s: s["state"] == "RECORDING")
         metadata = json.loads((Path(recorder.status["path"]) / "episode.json").read_text())
         self.assertEqual(metadata["mode"], "depth")
         self.assertEqual(metadata["xr_connection_generation"], 1)
+        self.assertNotEqual(recorder.status["path"], old_path)
 
-    def test_short_grip_keeps_camera_idle_until_explicit_hold_and_release(self):
+    def test_left_grip_keeps_camera_idle_until_a_trigger_press(self):
         recorder = self.recorder()
         self.connect_left(recorder)
         stamp = 4000
@@ -513,12 +540,78 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(status["state"], "IDLE")
         self.assertIsNone(status["path"])
         self.assertEqual(list(Path(self.directory.name).iterdir()), [])
-        self.hold_left_to_start(recorder, first=stamp+1000)
+        self.trigger_to_start(recorder, first=stamp+1000)
         self.until(recorder, lambda s: s["state"] == "RECORDING")
         self.assertIsNotNone(recorder.status["path"])
 
+    def test_held_start_trigger_keeps_recording_across_worker_ready(self):
+        recorder = self.recorder(camera={"start_delay_s": .1})
+        self.connect_left(recorder)
+        stamp = 4000
+        self.assertEqual(self.left(recorder, stamp, trigger=1)["state"], "STARTING")
+        deadline = time.monotonic() + .4
+        while time.monotonic() < deadline:
+            stamp += 1000
+            status = self.left(recorder, stamp, trigger=1)
+            self.assertIn(status["state"], ("STARTING", "RECORDING"))
+            time.sleep(.02)
+        self.assertEqual(status["state"], "RECORDING")
+        self.left(recorder, stamp + 1000)
+        self.assertEqual(self.left(recorder, stamp + 2000, trigger=1)["state"], "SAVING")
+        status = self.until(recorder, lambda s: s["state"] == "IDLE")
+        self.assertEqual(status["last_result"], "completed")
+
+    def test_second_trigger_press_cancels_pending_camera_startup(self):
+        recorder = self.recorder(camera={"start_delay_s": .3})
+        self.connect_left(recorder)
+        self.left(recorder, 4000, trigger=1)
+        self.left(recorder, 5000)
+        self.assertEqual(self.left(recorder, 6000, trigger=1)["state"], "SAVING")
+        status = self.until(recorder, lambda s: s["state"] == "IDLE")
+        metadata = json.loads((Path(status["path"]) / "episode.json").read_text())
+        self.assertIsNone(metadata["actual_start_ns"])
+        self.assertEqual(metadata["result"], "incomplete")
+
+    def test_session_exit_latch_keeps_camera_and_tail_states_until_explicit_finalize(self):
+        recorder = self.recorder(stop_session_on_trigger=True)
+        self.connect_left(recorder)
+        self.trigger_to_start(recorder, first=4000)
+        self.until(recorder, lambda s: s['state'] == 'RECORDING')
+        status = self.left(recorder, 6000, trigger=1)
+        self.assertTrue(status['session_stop_requested'])
+        self.assertEqual(status['state'], 'RECORDING')
+        # No XR polling while the owner confirms its arm stop. This must not
+        # trigger the ordinary XR-disconnect camera cutoff during shutdown.
+        recorder.xr_stream.last_progress_ns = time.monotonic_ns() - 2_000_000_000
+        self.until(recorder, lambda s: s['counts'].get('states', 0) >= 8, feed=True)
+        self.assertEqual(recorder.status['state'], 'RECORDING')
+        recorder.request_stop(timestamp_ns=time.monotonic_ns())
+        status = self.until(recorder, lambda s: s['state'] == 'IDLE')
+        self.assertFalse(recorder.request_start())
+        metadata = json.loads((Path(status['path'])/'episode.json').read_text())
+        self.assertEqual(metadata['result'], 'completed')
+        self.assertGreater(metadata['counts']['states'], 0)
+
+    def test_press_during_save_is_not_replayed_into_next_episode(self):
+        recorder = self.recorder(camera={"close_delay_s": .2})
+        self.connect_left(recorder)
+        self.trigger_to_start(recorder, first=4000)
+        self.until(recorder, lambda s: s["state"] == "RECORDING")
+        self.until(recorder, lambda s: s["counts"].get("states", 0) >= 3, feed=True)
+        old_path = recorder.status["path"]
+        self.assertEqual(self.left(recorder, 6000, trigger=1)["state"], "SAVING")
+        self.left(recorder, 7000)
+        self.left(recorder, 8000, trigger=1)
+        self.until(recorder, lambda s: s["state"] == "IDLE")
+        status = self.left(recorder, 9000, trigger=1)
+        self.assertEqual(status["state"], "IDLE")
+        self.assertEqual(status["path"], old_path)
+        self.left(recorder, 10000)
+        self.assertEqual(self.left(recorder, 11000, trigger=1)["state"], "STARTING")
+        self.assertNotEqual(recorder.status["path"], old_path)
+
     def test_reconnect_during_already_requested_normal_save_keeps_original_result(self):
-        recorder = self.recorder(camera={"close_delay_s": .15})
+        recorder = self.recorder(mode="rgb", camera={"close_delay_s": .15})
         self.connect_left(recorder)
         self.left(recorder, 4000, x=1)
         self.left(recorder, 5000)
@@ -531,7 +624,7 @@ class WorkerTests(unittest.TestCase):
         status = self.left(recorder, 6000, grip=1, x=1)
         self.assertEqual(status["state"], "SAVING")
         self.assertEqual(status["mode"], "depth")
-        self.assertTrue(status["pending_rgb_reset"])
+        self.assertTrue(status["pending_mode_reset"])
         status = self.until(recorder, lambda s: s["state"] == "IDLE")
         self.assertEqual(status["mode"], "rgb")
         self.assertEqual(status["last_result"], "completed")

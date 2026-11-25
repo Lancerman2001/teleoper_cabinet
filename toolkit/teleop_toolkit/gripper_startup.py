@@ -194,7 +194,7 @@ def wait_for_teleop_gripper(worker, metadata, source, recorder, counters, config
                 deadline = gate.last_change_ns + gate.timeout_ns
                 if time.monotonic_ns() >= deadline:
                     raise TimeoutError('夹爪初始化按键在发送前已过期')
-                controller.pending_request = worker.submit_bootstrap(deadline_ns=deadline)
+                controller.pending_request = worker.submit_bootstrap(int(config['control']['gripper_open']), deadline_ns=deadline)
             display = (gate.armed, controller.phase, controller.pending_request is not None)
             if display != previous_display:
                 if not gate.armed:
@@ -249,7 +249,7 @@ def run_gripper_startup(config, *, enable_motion=False, seconds=None):
                  dry_run=not enable_motion, formal_session=enable_motion,
                  config=config, device_info=None, arm_capability_enabled=False,
                  arm_backend_constructed=False, allowed_buttons=['A', 'B']),
-            config['recording']['camera'])
+            config['recording']['camera'], task_name=config['recording'].get('task_name'))
         print(f'记录目录：{recorder.path}', flush=True)
         if enable_motion:
             worker = GripperWorker(config['robot'], motion_enabled=True, command_timeout_s=5.)
@@ -300,7 +300,7 @@ def run_gripper_startup(config, *, enable_motion=False, seconds=None):
                     raise TimeoutError('A/B输入在发送前已过期')
                 deadline = gate.last_change_ns + gate.timeout_ns
                 if action == 'bootstrap':
-                    request = worker.submit_bootstrap(deadline_ns=deadline)
+                    request = worker.submit_bootstrap(int(config['control']['gripper_open']), deadline_ns=deadline)
                 else:
                     position = config['control']['gripper_open' if action == 'open' else 'gripper_close']
                     request = worker.submit(position, deadline_ns=deadline)

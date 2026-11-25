@@ -1,11 +1,7 @@
-# Portable example. Copy to an ignored *.local.yaml and review for your site.
-# The controller address is a documentation placeholder; live confirmations are disabled.
 robot:
   ip: 192.0.2.1
   port: 8080
   model: RML63III-6FB
-  stop_mode: quick
-  stop_hold_current_joint: false
 control:
   backend: joint
   arm_enabled: true
@@ -17,7 +13,7 @@ control:
   rotation_deadband_deg: 1.0
   rotation_alpha: 0.25
   gripper_enabled: true
-  gripper_open: 1000
+  gripper_open: 400
   gripper_close: 1
   gripper_rate_hz: 10
 alignment:
@@ -68,10 +64,8 @@ safety:
     z:
       min: null
       max: null
-  stop_confirmation_timeout_s: 2.0
-  joint_limit_margin_deg: 10
 recording:
-  root: ../datasets
+  root: datasets
   camera:
     enabled: false
     source: 0

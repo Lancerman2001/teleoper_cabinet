@@ -13,6 +13,7 @@ from teleop_toolkit import hardware
 from published_profile import simulated_full_profile
 from teleop_toolkit.config import load_config
 from teleop_toolkit.recording import SessionRecorder
+from teleop_toolkit.recording_paths import task_root
 from teleop_toolkit.runtime import run_live
 from test_full_function_limits import FullLoopRobot, VirtualClock
 
@@ -82,6 +83,7 @@ class FollowRuntimeTests(unittest.TestCase):
         config = simulated_full_profile(legacy_rates=True)
         clock = VirtualClock()
         robot = SlowFeedbackRobot(clock, config['robot'])
+        robot.stop_confirmation_timeout_s = float(config['safety']['stop_confirmation_timeout_s'])
         robot.read_delay = read_delay
         source = Source(clock, release_at=release_at, loss_at=loss_at, fine=fine,
                         release_during_at=release_during_at, short_y=short_y)
@@ -117,7 +119,7 @@ class FollowRuntimeTests(unittest.TestCase):
                     run_live(config, enable_motion=True, seconds=.8)
                 except RuntimeError as exc:
                     error = str(exc)
-            path = next(Path(directory).glob('session-*'))
+            path = next(task_root(directory, config['recording'].get('task_name')).rglob('session-*'))
             metadata = json.loads((path / 'session.json').read_text())
             rows = [json.loads(x) for x in (path / 'states.jsonl').read_text().splitlines()]
             events = [json.loads(x) for x in (path / 'events.jsonl').read_text().splitlines()]

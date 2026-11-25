@@ -53,16 +53,17 @@ class FineSpeedProfileTests(unittest.TestCase):
         config = simulated_full_profile()
         validate_config(config, motion=True)
         fine = config['control']['fine']
-        self.assertEqual(fine['linear_speed_m_s'], .08)
-        self.assertEqual(fine['j6_speed_deg_s'], 30.)
-        for key, value in dict(max_linear_speed_m_s=.08, max_angular_speed_deg_s=30.,
-                max_joint_velocity_deg_s=32., max_joint_step_deg=.64).items():
+        self.assertEqual(fine['linear_speed_m_s'], .32)
+        self.assertEqual(fine['j6_speed_deg_s'], 120.)
+        for key, value in dict(max_linear_speed_m_s=.32, max_angular_speed_deg_s=120.,
+                max_joint_velocity_deg_s=128., max_joint_step_deg=2.56,
+                max_position_lead_m=.008, max_orientation_lead_deg=5.).items():
             self.assertEqual(fine[key], value)
         self.assertEqual(fine['axis_signs'], dict(right_x=-1, right_y=1, left_x=-1, left_y=1))
         self.assertEqual(config['safety']['max_angular_speed_deg_s'], 18.)
         self.assertEqual(config['safety']['max_joint_velocity_deg_s'], 24.)
         self.assertEqual(config['safety']['max_joint_step_deg'], .48)
-        self.assertEqual(config['safety']['stop_confirmation_timeout_s'], 2.)
+        self.assertEqual(config['safety']['stop_confirmation_timeout_s'], 2.5)
         self.assertEqual(config['safety']['joint_limit_margin_deg'], 10.)
         self.assertEqual(config['control']['unlimited_motion_budget'], True)
         self.assertIsNone(config['control']['motion_budget_s'])

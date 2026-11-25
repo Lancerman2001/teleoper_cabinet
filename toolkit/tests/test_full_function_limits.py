@@ -71,19 +71,47 @@ class FullFunctionConfigTests(unittest.TestCase):
             j6_speed_deg_s=options['j6_speed_deg_s'],
             **{key: options[key] for key in ('max_linear_speed_m_s', 'max_angular_speed_deg_s',
                 'max_joint_velocity_deg_s', 'max_joint_step_deg',
-                'max_position_lead_m', 'max_orientation_lead_deg')})
+                'max_position_lead_m', 'max_orientation_lead_deg', 'wait_for_feedback')})
         for axis in ('right_y', 'right_x'):
             with self.subTest(axis=axis):
                 planner.reset(measured, q)
                 result = fine.plan(FineIntent(axis, 1.), measured, q, .02)
                 self.assertTrue(result.accepted)
                 if axis == 'right_y':
-                    self.assertAlmostEqual(np.linalg.norm(result.pose.position-measured.position), .0016)
+                    self.assertAlmostEqual(np.linalg.norm(result.pose.position-measured.position), .0064)
                 else:
-                    self.assertAlmostEqual(abs(result.joint_deg[5]), .6)
-                self.assertLessEqual(np.max(np.abs(result.joint_deg-q)), .64+1e-9)
+                    self.assertAlmostEqual(abs(result.joint_deg[5]), 2.4)
+                self.assertLessEqual(np.max(np.abs(result.joint_deg-q)), 2.56+1e-9)
                 for key in FULL_RATES:
                     self.assertEqual(getattr(planner, key), config['safety'][key])
+
+        # A delayed J6 can advance past the previous 3.2° planning boundary.
+        previous_target = q.copy()
+        previous_target[5] = -3.2
+        planner.reset(robot.fk(previous_target), previous_target)
+        j6_intent = FineIntent('right_x', 1.)
+        result = fine.plan(j6_intent, measured, q, .02)
+        self.assertTrue(result.accepted)
+        self.assertAlmostEqual(result.joint_deg[5], -3.8)
+
+        previous_target[5] = -4.9
+        planner.reset(robot.fk(previous_target), previous_target)
+        result = fine.plan(j6_intent, measured, q, .02)
+        self.assertEqual(result.status, 'fine_waiting_for_feedback')
+        np.testing.assert_array_equal(result.joint_deg, previous_target)
+
+        previous_target[5] = -5.1
+        planner.reset(robot.fk(previous_target), previous_target)
+        result = fine.plan(j6_intent, measured, q, .02)
+        self.assertFalse(result.accepted)
+        self.assertEqual(result.status, 'joint_tracking_error')
+
+        previous_target[3] = 3.1
+        previous_target[5] = -4.2
+        planner.reset(robot.fk(previous_target), previous_target)
+        result = fine.plan(j6_intent, measured, q, .02)
+        self.assertFalse(result.accepted)
+        self.assertEqual(result.status, 'orientation_lead_limit')
 
     def test_valid_opt_in_accepts_exact_rates_without_mutating_config(self):
         config = full_profile()

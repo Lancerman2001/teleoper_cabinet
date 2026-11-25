@@ -10,6 +10,9 @@ import math
 import numpy as np
 
 
+MAX_STOP_CONFIRMATION_TIMEOUT_S = 2.5
+
+
 def _timestamp(value, label):
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 0:
         raise ValueError(f"{label} must be a nonnegative monotonic nanosecond integer")
@@ -49,8 +52,8 @@ class StopMonitor:
                 raise ValueError(f"{name} must be finite and positive")
         if stable_window_s < .12 or not 0 < stable_range_deg <= .02:
             raise ValueError("stop confirmation requires >=120 ms and <=0.02 degree variation")
-        if not stable_window_s < timeout_s <= 2:
-            raise ValueError("stop timeout must exceed the stability window and be <=2 seconds")
+        if not stable_window_s < timeout_s <= MAX_STOP_CONFIRMATION_TIMEOUT_S:
+            raise ValueError("stop timeout must exceed the stability window and be <=2.5 seconds")
         if type(min_samples) is not int or min_samples < 3:
             raise ValueError("stop confirmation requires at least three independent samples")
         self.window_ns = round(stable_window_s * 1e9)

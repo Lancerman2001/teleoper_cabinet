@@ -190,6 +190,12 @@ def build_parser():
     sub["verify"].add_argument("--report")
     sub["align-episode"].add_argument("episode", help="已结束录制的 episode 目录")
     sub["align-episode"].add_argument("--output", help="新的输出目录；默认在 episode 内创建独立目录")
+    sub["align-episode"].add_argument("--camera", help="指定视角；多视角模式下指定参考相机，默认取首个已录制视角")
+    sub["align-episode"].add_argument("--multiview", action="store_true", help="按参考帧匹配全部已录制相机")
+    sub["align-episode"].add_argument("--max-camera-span-ms", type=float, default=18.,
+                                     help="多视角训练样本的最早与最晚帧允许间隔，默认18ms")
+    sub["align-episode"].add_argument("--camera-calibration", action="append", default=[], metavar="CAM=PATH",
+                                     help="多视角模式下应用指定相机的实测时间标定，可重复")
     sub["align-episode"].add_argument("--fps", type=int, default=30, help="训练时间轴频率，默认30Hz")
     sub["align-episode"].add_argument("--max-state-gap-ms", type=float, default=50.)
     sub["align-episode"].add_argument("--max-image-age-ms", type=float, default=100.)
@@ -202,9 +208,12 @@ def build_parser():
     sub["prepare"].add_argument("--half-width-m", type=float, default=0.03)
     sub["prepare"].add_argument("--output", default=str(ROOT / "config.local.yaml"))
     sub["run"].add_argument("--enable-motion", action="store_true")
+    sub["run"].add_argument("--task-menu", action="store_true",
+                            help="OK确认后按0~9选择采集任务，再连接设备")
     for name in ("run", "dry-run", "record-episodes"):
+        sub[name].add_argument("--task", help="采集任务名；数据写入 recording.root/任务名/MMDD/，支持中文")
         sub[name].add_argument("--camera-mode", choices=("rgb", "depth", "rgbd"),
-                               help="连接前预选模式；VR首次/重连后恢复RGB，随后左X可在待机时切换")
+                               help="设置启动和 VR 重连后的默认模式；左 X 可在待机时切换")
     for name in ("run", "dry-run"):
         sub[name].add_argument("--record-episodes", action="store_true", help="启用单D435及左手分段录制")
     sub["gripper-startup-test"].add_argument(
@@ -224,13 +233,26 @@ def main(argv=None):
         if args.command == "align-episode":
             from .time_alignment import align_episode
 
+            camera_calibrations = {}
+            for entry in args.camera_calibration:
+                camera, _, path = entry.partition("=")
+                if not camera or not path or camera in camera_calibrations:
+                    raise ValueError("--camera-calibration 要求 CAM=PATH，每台相机只能指定一次")
+                camera_calibrations[camera] = path
             result = align_episode(args.episode, output=args.output, fps=args.fps,
                 max_state_gap_ms=args.max_state_gap_ms, max_image_age_ms=args.max_image_age_ms,
                 max_gripper_age_ms=args.max_gripper_age_ms, calibration=args.calibration,
-                max_calibration_error_ms=args.max_calibration_error_ms)
+                max_calibration_error_ms=args.max_calibration_error_ms, camera=args.camera,
+                multiview=args.multiview, max_camera_span_ms=args.max_camera_span_ms,
+                camera_calibrations=camera_calibrations)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return
         config = load_config(args.config)
+        if getattr(args, "task", None) is not None:
+            from .recording_paths import task_name, task_root
+            config["recording"]["task_name"] = task_name(args.task)
+            task_root(config["recording"]["root"], config["recording"]["task_name"])
+            validate_config(config)
         if getattr(args, "record_episodes", False) or getattr(args, "camera_mode", None):
             episodes = config["recording"].setdefault("episodes", {})
             episodes["enabled"] = True
@@ -261,7 +283,8 @@ def main(argv=None):
                 raise ValueError("夹爪冷启动配置只允许 gripper-startup-test，不能用于 run/dry-run")
             from .runtime import run_live
 
-            run_live(config, enable_motion=bool(getattr(args, "enable_motion", False)), seconds=args.seconds)
+            run_live(config, enable_motion=bool(getattr(args, "enable_motion", False)), seconds=args.seconds,
+                     task_menu=bool(getattr(args, "task_menu", False)))
         elif args.command == "gripper-startup-test":
             if (config["control"].get("gripper_cold_start_test") is not True
                     or config["robot"].get("gripper_cold_start") is not True):

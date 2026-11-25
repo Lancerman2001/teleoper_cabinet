@@ -381,7 +381,7 @@ class ModeControlTests(unittest.TestCase):
         self.assertEqual(close.gripper_position, 1)
         trial.step(grip=0., b=False)
         opened = trial.step(grip=0., a=True, elapsed_ns=120_000_000)
-        self.assertEqual(opened.gripper_position, 1000)
+        self.assertEqual(opened.gripper_position, 400)
         self.assertIsNone(opened.plan)
         self.assertEqual(trial.engine.control_mode, "fine")
 

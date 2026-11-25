@@ -1,5 +1,3 @@
-# Portable v1.0.1 profile; copy to a site-local configuration before motion.
-# Site confirmations are disabled. Operator OK and the startup stop check remain required.
 robot:
   ip: 192.0.2.1
   port: 8080
@@ -23,14 +21,27 @@ control:
   refresh_input_after_feedback: true
   gripper_enabled: true
   gripper_startup_in_teleop: true
-  gripper_open: 1000
+  gripper_open: 400
   gripper_close: 1
   gripper_rate_hz: 10
   arm_enabled: true
+  initial_position:
+    enabled: true
+    return_on_left_grip: true
+    joint_deg:
+    - 99
+    - 8
+    - -153
+    - 3
+    - 58
+    - 0
+    speed_percent: 5
+    timeout_s: 60
+    tolerance_deg: 0.5
   one_shot_free_workspace: true
   one_shot_speedup_trial: false
   verify_grip_stop: true
-  verify_stop_before_speedup: true
+  verify_stop_before_speedup: false
   one_shot_restore_config: config.normal-restore.local.yaml
   fine:
     enabled: true
@@ -39,14 +50,14 @@ control:
     wait_for_feedback: true
     deadzone: 0.15
     response_exponent: 1.0
-    linear_speed_m_s: 0.08
-    j6_speed_deg_s: 30.0
-    max_linear_speed_m_s: 0.08
-    max_angular_speed_deg_s: 30.0
-    max_joint_velocity_deg_s: 32.0
-    max_joint_step_deg: 0.64
-    max_position_lead_m: 0.005
-    max_orientation_lead_deg: 3.0
+    linear_speed_m_s: 0.32
+    j6_speed_deg_s: 120.0
+    max_linear_speed_m_s: 0.32
+    max_angular_speed_deg_s: 120.0
+    max_joint_velocity_deg_s: 128.0
+    max_joint_step_deg: 2.56
+    max_position_lead_m: 0.008
+    max_orientation_lead_deg: 5.0
     axis_signs:
       right_x: -1
       right_y: 1
@@ -106,10 +117,11 @@ safety:
   intent_policy: bounded
   pose_progress_policy: independent
   command_workspace_margin_m: 0
-  stop_confirmation_timeout_s: 2.0
+  stop_confirmation_timeout_s: 2.5
   joint_limit_margin_deg: 10
 recording:
-  root: ../datasets
+  root: datasets
+  task_name: default
   telemetry:
     async: true
     queue_size: 2048
@@ -121,9 +133,12 @@ recording:
     fps: 15
   episodes:
     enabled: true
+    stop_session_on_trigger: true
+    states_only_while_recording: true
+    prewarm: true
+    prewarm_s: 2.0
     input_platform: pico4u
-    mode: rgb
-    start_hold_ms: 1000
+    mode: rgbd
     press_threshold: 0.55
     release_threshold: 0.2
     camera:

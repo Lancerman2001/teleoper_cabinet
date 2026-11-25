@@ -56,7 +56,7 @@ class AlignmentGripperRegressionTests(unittest.TestCase):
         return self.engine.tick(frame, self.robot.read(self.now_ns), self.now_ns)
 
     def test_trigger_alignment_preserves_independent_a_and_b_edges(self):
-        for button, position in (("a", 1000), ("b", 1)):
+        for button, position in (("a", 400), ("b", 1)):
             with self.subTest(button=button):
                 self.make_engine()
                 decision = self.step(trigger=1, **{button: True})
@@ -87,7 +87,7 @@ class AlignmentGripperRegressionTests(unittest.TestCase):
 
     def test_alignment_does_not_reset_gripper_rate_limit(self):
         self.make_engine()
-        self.assertEqual(self.step(a=True).gripper_position, 1000)
+        self.assertEqual(self.step(a=True).gripper_position, 400)
         sent_at = self.engine.last_gripper_ns
         self.step()
         decision = self.step(trigger=1, b=True)
@@ -97,7 +97,7 @@ class AlignmentGripperRegressionTests(unittest.TestCase):
         self.assertTrue(any(e["event"] == "gripper_rate_limited" for e in decision.events))
 
     def test_realignment_can_stop_arm_and_queue_ab_from_the_same_sample(self):
-        for button, position in (("a", 1000), ("b", 1)):
+        for button, position in (("a", 400), ("b", 1)):
             with self.subTest(button=button):
                 self.make_engine()
                 self.step(trigger=1)

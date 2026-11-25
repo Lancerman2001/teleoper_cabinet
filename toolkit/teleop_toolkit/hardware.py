@@ -18,6 +18,8 @@ import numpy as np
 
 from .math3d import Pose, angle_between, pose_from_controller
 from .errors import RearmEvidenceExpired
+from .gripper_opening import CLOSED_OPENING, MAX_OPENING, closed_zero_offset, opening_from_feedback
+from .stop_monitor import MAX_STOP_CONFIRMATION_TIMEOUT_S
 
 
 class InputUnavailable(ValueError):
@@ -140,12 +142,12 @@ class XrSource:
             return frame
         return latest
 
-    def read_left_controls(self) -> dict:
+    def read_left_controls(self, *, for_return_home=False) -> dict:
         """Read recording buttons without requiring either controller's pose.
 
         The SDK exposes cached getters rather than an atomic input sample. A
-        changed SDK timestamp makes this read invalid; an unchanged timestamp
-        only establishes a consistent cache read, not tracked-controller status.
+        forward timestamp change can be retried in the return-to-home path.
+        An unchanged timestamp only establishes a consistent cache read.
         Existing right-controller reads deliberately do not call this method.
         """
         if not self.connected:
@@ -154,23 +156,47 @@ class XrSource:
                   "stream_timestamp_ns": 0, "stream_pc_read_ns": 0,
                   "grip": 0.0, "trigger": 0.0, "x": False, "y": False}
         try:
-            before = self._sdk.get_time_stamp_ns()
-            if isinstance(before, (int, np.integer)) and not isinstance(before, (bool, np.bool_)):
-                result["stream_timestamp_ns"] = int(before)
-            raw_grip = self._sdk.get_left_grip()
-            raw_trigger = self._sdk.get_left_trigger()
-            raw_x = self._sdk.get_X_button()
-            raw_y = self._sdk.get_Y_button()
-            after = self._sdk.get_time_stamp_ns()
-            if isinstance(after, (int, np.integer)) and not isinstance(after, (bool, np.bool_)):
-                result["stream_timestamp_ns"] = int(after)
-            for timestamp in (before, after):
-                if (isinstance(timestamp, (bool, np.bool_))
-                        or not isinstance(timestamp, (int, np.integer)) or timestamp <= 0):
-                    raise ValueError("Left controls SDK timestamp must be a positive integer")
-            result["timestamp_ns"] = int(after)
-            if before != after:
+            attempts = 3 if for_return_home else 1
+            previous_after = None
+            for _ in range(attempts):
+                before = self._sdk.get_time_stamp_ns()
+                if isinstance(before, (int, np.integer)) and not isinstance(before, (bool, np.bool_)):
+                    result["stream_timestamp_ns"] = int(before)
+                raw_grip = self._sdk.get_left_grip()
+                raw_trigger = self._sdk.get_left_trigger()
+                raw_x = self._sdk.get_X_button()
+                raw_y = self._sdk.get_Y_button()
+                raw_pose = None
+                if for_return_home:
+                    try:
+                        raw_pose = self._sdk.get_left_controller_pose()
+                    except (AttributeError, RuntimeError, ValueError):
+                        pass
+                after = self._sdk.get_time_stamp_ns()
+                if isinstance(after, (int, np.integer)) and not isinstance(after, (bool, np.bool_)):
+                    result["stream_timestamp_ns"] = int(after)
+                for stamp in (before, after):
+                    if (isinstance(stamp, (bool, np.bool_))
+                            or not isinstance(stamp, (int, np.integer)) or stamp <= 0):
+                        raise ValueError("Left controls SDK timestamp must be a positive integer")
+                result["timestamp_ns"] = int(after)
+                if after < before or previous_after is not None and before < previous_after:
+                    raise ValueError("Left controls SDK timestamp regressed")
+                if before == after:
+                    break
+                previous_after = after
+            else:
+                if for_return_home:
+                    result["coherence_miss"] = True
                 raise ValueError("SDK timestamp changed during left controls read")
+            if raw_pose is not None:
+                try:
+                    pose = _vector(raw_pose, 7, "left XR pose")
+                    if (np.linalg.norm(pose[3:]) > 1e-9
+                            and not np.allclose(pose[:3], 0, atol=1e-9, rtol=0)):
+                        result["return_home_pose"] = tuple(pose.tolist())
+                except ValueError:
+                    pass
             controls = []
             for value in (raw_grip, raw_trigger):
                 if (isinstance(value, (bool, np.bool_))
@@ -276,8 +302,8 @@ class RealManBackend:
         if (isinstance(stop_confirmation_timeout_s, bool)
                 or not isinstance(stop_confirmation_timeout_s, (int, float))
                 or not np.isfinite(stop_confirmation_timeout_s)
-                or not .12 < stop_confirmation_timeout_s <= 2):
-            raise ValueError("stop_confirmation_timeout_s must be >0.12 and <=2 seconds")
+                or not .12 < stop_confirmation_timeout_s <= MAX_STOP_CONFIRMATION_TIMEOUT_S):
+            raise ValueError("stop_confirmation_timeout_s must be >0.12 and <=2.5 seconds")
         self.stop_confirmation_timeout_s = float(stop_confirmation_timeout_s)
         self.config = dict(robot_config)
         if self.config.get("model", "RML63III-6FB") != "RML63III-6FB":
@@ -617,7 +643,9 @@ class RealManBackend:
             # 100 ms refresh interval or move SDK calls to another thread.
             self._gripper_refresh_interval_ns = (50_000_000 if
                 first_gripper_read or status_refreshed else 100_000_000)
-            self._gripper = dict(gripper, sampled_at_monotonic_ns=self._gripper_sample_ns,
+            self._gripper = dict(gripper, opening=opening_from_feedback(gripper),
+                                 closed_zero_offset=closed_zero_offset(gripper),
+                                 sampled_at_monotonic_ns=self._gripper_sample_ns,
                                  query_started_ns=gripper_started_ns,
                                  query_finished_ns=self._gripper_sample_ns,
                                  sample_timestamp_ns=(gripper_started_ns + self._gripper_sample_ns) // 2)
@@ -672,6 +700,34 @@ class RealManBackend:
         code = self.arm.rm_movej_canfd(joints.tolist(), follow=False, expand=0, trajectory_mode=0, radio=0)
         if code != 0:
             raise RuntimeError(f"rm_movej_canfd failed: SDK return code {code}")
+
+    def trajectory_idle(self) -> bool:
+        self._require_connected()
+        result = self.arm.rm_get_arm_current_trajectory()
+        if (not isinstance(result, dict) or result.get('return_code') != 0
+                or type(result.get('trajectory_type')) is not int
+                or result['trajectory_type'] not in (0, 1, 2, 3, 4)):
+            raise RuntimeError(f'rm_get_arm_current_trajectory failed: {result!r}')
+        return result['trajectory_type'] == 0
+
+    def move_initial_joints(self, joint_deg, *, speed_percent=5, margin_deg=10):
+        """Submit one unblended MoveJ; the caller polls arrival and can stop it."""
+        self._require_motion()
+        if self._arm_stop_latched:
+            raise PermissionError('Initial MoveJ blocked by the arm stop latch')
+        joints = _vector(joint_deg, 6, 'initial joint target')
+        if type(speed_percent) is not int or not 1 <= speed_percent <= 10:
+            raise ValueError('Initial MoveJ speed_percent must be 1..10')
+        if (isinstance(margin_deg, bool) or not np.isfinite(margin_deg) or margin_deg < 10
+                or np.any(joints < self.lower_deg+margin_deg)
+                or np.any(joints > self.upper_deg-margin_deg)):
+            raise ValueError('Initial joint target outside limits with the required margin')
+        if not self.trajectory_idle():
+            raise RuntimeError('初始化拒绝：控制器还有正在规划的轨迹')
+        self._joint_command_attempted = True
+        code = self.arm.rm_movej(joints.tolist(), v=speed_percent, r=0, connect=0, block=0)
+        if code != 0:
+            raise RuntimeError(f'rm_movej failed: SDK return code {code}')
 
     def send_pose(self, pose: Pose) -> None:
         self._require_motion()
@@ -812,10 +868,10 @@ class RealManBackend:
                 state = _read_result(self.arm.rm_get_gripper_state(), "rm_get_gripper_state")
                 if not isinstance(state, dict) or state.get("error") != 0 or state.get("status") != 1 or state.get("enable_state") != 1:
                     raise RuntimeError("夹爪保持失败：当前状态不可用")
-                position = state.get("actpos")
-                if isinstance(position, bool) or not isinstance(position, (int, float)) or not np.isfinite(position):
+                position = opening_from_feedback(state)
+                if position is None:
                     raise RuntimeError("夹爪保持失败：无效位置反馈")
-                hold = min(1000, max(1, int(round(position))))
+                hold = min(MAX_OPENING, max(CLOSED_OPENING, int(round(position))))
                 code = self.arm.rm_set_gripper_position(hold, block=False, timeout=0)
                 if code != 0:
                     raise RuntimeError(f"Gripper feedback-position hold failed: SDK return code {code}")

@@ -112,6 +112,35 @@ class StopMonitorTests(unittest.TestCase):
         self.assertLess(result['elapsed_ms'], 2000)
         self.assertEqual(result['confirmation_timeout_ms'], 2000)
 
+    def test_two_point_five_second_deadline_allows_settling_after_two_seconds(self):
+        monitor = self.monitor(np.zeros(6), timeout_s=2.5)
+        result = None
+        for i in range(125):
+            joints = np.zeros(6)
+            joints[0] = min(i, 109) * .011
+            events = monitor.observe(joints, BASE + i * STEP)
+            if events:
+                result = events[0]
+                break
+        self.assertIsNotNone(result)
+        self.assertEqual(result['event'], 'stop_confirmed')
+        self.assertGreater(result['elapsed_ms'], 2000)
+        self.assertLess(result['elapsed_ms'], 2500)
+        self.assertEqual(result['confirmation_timeout_ms'], 2500)
+        self.assertGreaterEqual(result['window_duration_ms'], 120)
+        self.assertLessEqual(result['max_joint_range_deg'], .02)
+
+    def test_continuous_motion_still_times_out_at_two_point_five_seconds(self):
+        monitor = self.monitor(np.zeros(6), timeout_s=2.5)
+        for i in range(125):
+            joints = np.zeros(6)
+            joints[0] = i * .01
+            self.assertEqual(monitor.observe(joints, BASE + i * STEP), [])
+        event = monitor.observe([1.25, 0, 0, 0, 0, 0], BASE + 125 * STEP)[0]
+        self.assertEqual(event['event'], 'stop_unconfirmed')
+        self.assertEqual(event['reason'], 'timeout')
+        self.assertEqual(event['elapsed_ms'], 2500)
+
     def test_motion_then_settling_confirms_only_after_a_stable_feedback_window(self):
         monitor = self.monitor(np.zeros(6))
         result = None
@@ -213,7 +242,7 @@ class StopMonitorTests(unittest.TestCase):
 
     def test_weaker_or_impossible_confirmation_configuration_is_rejected(self):
         for kwargs in ({'stable_window_s': .1}, {'stable_range_deg': .03},
-                       {'min_samples': 2}, {'timeout_s': .12}, {'timeout_s': 2.01},
+                       {'min_samples': 2}, {'timeout_s': .12}, {'timeout_s': 2.500001},
                        {'max_sample_gap_s': float('inf')}):
             with self.subTest(kwargs=kwargs):
                 with self.assertRaises(ValueError):

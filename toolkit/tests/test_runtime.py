@@ -139,7 +139,7 @@ class ControlTests(unittest.TestCase):
     def test_ab_edges_and_conflict(self):
         self.align()
         first = self.step(a=True)
-        self.assertEqual(first.gripper_position, 1000)
+        self.assertEqual(first.gripper_position, 400)
         self.assertIsNone(self.step(a=True).gripper_position)
         for _ in range(6):
             self.step()
@@ -152,7 +152,7 @@ class ControlTests(unittest.TestCase):
         self.step()
         result = self.step(a=True)
         self.assertFalse(self.engine.mapper.calibrated)
-        self.assertEqual(result.gripper_position, 1000)
+        self.assertEqual(result.gripper_position, 400)
         self.assertIsNone(result.plan)
         for _ in range(6):
             self.step()
@@ -164,7 +164,7 @@ class ControlTests(unittest.TestCase):
         self.step(grip=1, trigger=1)
         self.step(grip=1, trigger=1)
         result = self.step(grip=1, trigger=1, a=True)
-        self.assertEqual(result.gripper_position, 1000)
+        self.assertEqual(result.gripper_position, 400)
         self.assertIsNone(result.plan)
         self.assertIsNone(result.requested)
         self.assertFalse(self.engine.mapper.calibrated)

@@ -101,6 +101,104 @@ class Fixture(unittest.TestCase):
 
 
 class AlignmentTests(Fixture):
+    def named_views(self, offsets, *, mode="rgb"):
+        camera = self.manifest.pop("camera")
+        self.manifest.update(cameras={}, mode=mode)
+        source = self.frames
+        self.frames = []
+        streams = ("rgb", "depth") if mode == "rgbd" else (mode,)
+        for name, offset in offsets.items():
+            self.manifest["cameras"][name] = deepcopy(camera)
+            self.manifest["cameras"][name]["device"]["serial"] = name
+            for stream in streams:
+                (self.episode / name / stream).mkdir(parents=True)
+                for frame in source:
+                    number = frame["frame_index"] + 1
+                    filename = f"{name}/{stream}/{number:08d}.{'jpg' if stream == 'rgb' else 'png'}"
+                    (self.episode / filename).write_bytes(b"frame fixture")
+                    delta = (offset + (3 if stream == "depth" and mode == "rgbd" else 0)) * MS
+                    self.frames.append(dict(frame, camera_id=name, stream=stream, file=filename,
+                        frame_number=number, frame_index=len(self.frames),
+                        timestamp_ns=frame["timestamp_ns"]+delta, pc_received_ns=frame["pc_received_ns"]+delta))
+        self.save()
+
+    def test_multiview_checks_group_span_and_keeps_frame_times(self):
+        self.named_views({"cam1": 0, "cam2": -12, "cam3": 12})
+        report, aligned, _ = self.align(multiview=True)
+        groups = rows(self.root / "output" / "multiview_index.jsonl")
+        self.assertEqual(report["reference_camera"], "cam1")
+        self.assertEqual(len(aligned), 36)
+        self.assertEqual(report["camera_pairing"]["groups_within_span"], 0)
+        for group in groups:
+            self.assertEqual(group["camera_span_ms"], 24)
+            self.assertIn("camera_group_span_exceeded", group["invalid_reasons"])
+            self.assertEqual(group["views"]["cam2/rgb"]["delta_ms"], -12)
+            self.assertEqual(group["views"]["cam3/rgb"]["delta_ms"], 12)
+            self.assertAlmostEqual(group["joint_deg"][0] - group["views"]["cam2/rgb"]["joint_deg"][0], .12)
+
+    def test_multiview_rgbd_waits_for_all_streams_and_requires_each_camera_calibration(self):
+        self.named_views({"cam1": 0, "cam2": 8}, mode="rgbd")
+        self.align("templates", multiview=True)
+        paths = {}
+        for camera in ("cam1", "cam2"):
+            template = json.loads((self.root / "templates" / f"calibration_template-{camera}.json").read_text())
+            template.update(physical_verified=True, method="synthetic", evidence="test fixture")
+            for stream in template["streams"].values():
+                stream.update(residual_p95_ms=1, residual_max_ms=2)
+            paths[camera] = self.root / f"{camera}.json"
+            write_json(paths[camera], template)
+        report, _, _ = self.align("partial", multiview=True, camera_calibrations={"cam1": paths["cam1"]})
+        self.assertFalse(report["training_ready"])
+        report, _, training = self.align(multiview=True, camera_calibrations=paths)
+        self.assertTrue(report["training_ready"])
+        self.assertEqual(report["camera_pairing"]["rgb_depth_delta_ms"]["cam2"]["p95"], 3)
+        valid = [row for row in training if row["training_valid"]]
+        self.assertTrue(valid)
+        for row in valid:
+            self.assertEqual(row["camera_span_ms"], 11)
+            self.assertEqual(row["views"]["cam1/depth"]["delta_ms"], 3)
+            self.assertTrue(all(view["available_timestamp_ns"] <= row["decision_timestamp_ns"]
+                                for view in row["views"].values()))
+
+    def test_depth_only_multiview_and_return_exclusion(self):
+        self.named_views({"cam2": 0}, mode="depth")
+        started, finished = BASE + 116*MS, BASE + 190*MS
+        self.events.extend((dict(event="return_home_started", pc_monotonic_ns=started),
+                            dict(event="return_home_finished", started_ns=started, pc_monotonic_ns=finished)))
+        self.save()
+        report, _, training = self.align(multiview=True)
+        self.assertEqual(report["reference_camera"], "cam2")
+        self.assertEqual(report["automatic_return_home_ranges"], [dict(started_ns=started, finished_ns=finished)])
+        groups = rows(self.root / "output" / "multiview_index.jsonl")
+        self.assertTrue(any(row["alignment_valid"] and row["stream"] == "depth" for row in groups))
+        excluded = [row for row in training if "automatic_return_home" in row["invalid_reasons"]]
+        self.assertTrue(excluded)
+        self.assertTrue(all(not row["training_valid"] and row["action"] is None for row in excluded))
+
+    def test_named_view_uses_its_own_frame_time_and_calibration_binding(self):
+        second_camera = deepcopy(self.manifest['camera'])
+        second_camera['device']['serial'] = 'second-camera'
+        self.manifest['cameras'] = {'cam1': self.manifest.pop('camera'), 'cam2': second_camera}
+        mixed = []
+        for frame in self.frames:
+            mixed.extend((dict(frame, camera_id='cam1', frame_index=len(mixed)),
+                          dict(frame, camera_id='cam2', frame_index=len(mixed)+1,
+                               timestamp_ns=frame['timestamp_ns']+5*MS,
+                               pc_received_ns=frame['pc_received_ns']+5*MS)))
+        self.frames = mixed
+        self.save()
+        first, first_frames, _ = self.align('first')
+        second, second_frames, _ = self.align('second', camera='cam2')
+        self.assertEqual((first['camera_id'], second['camera_id']), ('cam1', 'cam2'))
+        self.assertEqual(len(first_frames), len(mixed)//2)
+        self.assertEqual(len(second_frames), len(mixed)//2)
+        self.assertTrue(all(row['alignment_valid'] for row in first_frames + second_frames))
+        for a, b in zip(first_frames, second_frames):
+            self.assertEqual(b['sample_timestamp_ns'] - a['sample_timestamp_ns'], 5*MS)
+            self.assertAlmostEqual(b['joint_deg'][0] - a['joint_deg'][0], .05)
+        template = json.loads((self.root / 'second' / 'calibration_template.json').read_text())
+        self.assertEqual(template['valid_for']['camera_serial'], 'second-camera')
+
     def test_linear_motion_is_interpolated_at_frame_time_without_altering_raw_streams(self):
         before = {p.name: p.read_bytes() for p in self.episode.glob("*.json*")}
         report, aligned, training = self.align()

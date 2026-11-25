@@ -31,10 +31,13 @@ def run_record_only(config, *, seconds=None):
         recorder = SessionRecorder(config["recording"]["root"],
             {"config": config, "device_info": device_info, "read_only_robot": True,
              "capture_mode": "read_only_observation", "actuator_calls": 0},
-            config["recording"]["camera"], episode_config=config["recording"]["episodes"])
+            config["recording"]["camera"], episode_config=config["recording"]["episodes"],
+            task_name=config["recording"].get("task_name"))
         print(f"记录目录：{recorder.path}", flush=True)
-        hold_s = config["recording"]["episodes"].get("start_hold_ms", 1000) / 1000
-        print(f"单D435分段采集：初始待机，左Grip长按{hold_s:g}秒后松开才开始；左Trigger结束保存，左X待机切换RGB/深度/双流。", flush=True)
+        if config['recording']['episodes'].get('prewarm', False):
+            from .startup_preparation import prepare_camera_only
+            prepare_camera_only(recorder, config)
+        print("单D435分段采集：初始待机，左Trigger按一下开始、再按一下结束保存；左X待机切换RGB/深度/双流。", flush=True)
         print("机械臂与夹爪仅读取反馈；右手控制键在此入口不执行动作。先松开左手按键。", flush=True)
         started = time.monotonic()
         while seconds is None or time.monotonic() - started < seconds:
@@ -70,10 +73,15 @@ def run_record_only(config, *, seconds=None):
             })
             print_episode_status(recorder)
             status = recorder.episode_status or {}
+            if status.get("session_stop_requested") is True:
+                recorder.episodes.request_stop(timestamp_ns=time.monotonic_ns())
+                result = "recording_stop"
+                break
             if status.get("error") or status.get("state") == "ERROR":
                 raise RuntimeError(f"分段录制失败：{status.get('error') or status}")
             time.sleep(max(0, 1 / config["control"]["rate_hz"] - (time.monotonic() - tick)))
-        result = "time_limit"
+        else:
+            result = "time_limit"
     except KeyboardInterrupt:
         pass
     except Exception as exc:

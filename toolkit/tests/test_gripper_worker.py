@@ -31,6 +31,15 @@ class FakeDriver:
         pass
 
 
+class ClosedGripperDriver(FakeDriver):
+    def __init__(self, config):
+        super().__init__(config)
+        self.position = -4
+
+    def read_state(self):
+        return dict(super().read_state(), mode=2)
+
+
 class GripperWorkerTests(unittest.TestCase):
     def setUp(self):
         self.workers = []
@@ -80,6 +89,17 @@ class GripperWorkerTests(unittest.TestCase):
         completed = next(e for e in events if e["event"] == "gripper_completed")
         self.assertGreaterEqual(completed["elapsed_ms"], 240)
         self.assertEqual(completed["sdk_return_code"], 0)
+
+    def test_feedback_hold_uses_one_when_mode_reports_closed(self):
+        worker = GripperWorker({"delay_s": .02}, _driver_factory=ClosedGripperDriver)
+        self.workers.append(worker)
+        worker.start()
+        opening = worker.submit(400, deadline_ns=time.monotonic_ns()+2_000_000_000)
+        self.until(worker, lambda rows: self.has(rows, "gripper_completed", opening))
+        hold = worker.submit_hold()
+        events = self.until(worker, lambda rows: self.has(rows, "gripper_completed", hold))
+        sent = next(row for row in events if row["event"] == "gripper_started" and row["request_id"] == hold)
+        self.assertEqual(sent["position"], 1)
 
     def test_queued_move_expiring_during_inflight_call_is_never_started(self):
         worker = self.worker(delay_s=.2)

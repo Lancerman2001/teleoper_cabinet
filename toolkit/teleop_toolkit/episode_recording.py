@@ -20,13 +20,14 @@ import uuid
 
 import numpy as np
 
+from .camera_profiles import validate_camera_serials
 from .timebase import CLOCK_DOMAIN, TIME_SCHEMA_VERSION
 
 from .episode_keys import EpisodeKeys
 from .xr_recording_stream import XRRecordingStream
 
 
-MODES = ("rgb", "depth", "rgbd")
+MODES = ("rgbd", "rgb", "depth")
 _STOP_REASONS = ("left_trigger_or_operator_stop", "xr_connection_lost", "xr_epoch_changed", "operator_stop")
 
 
@@ -76,9 +77,71 @@ def _real_camera(config, mode):
     return RealSenseCapture(config, mode)
 
 
+def _stream_keys(mode, cameras=None):
+    streams = ('rgb', 'depth') if mode == 'rgbd' else (mode,)
+    if cameras:
+        return tuple(f'{camera}/{stream}' for camera in cameras for stream in streams)
+    return streams
+
+
+def _frame_key(frame):
+    camera = getattr(frame, 'camera_id', None)
+    return f'{camera}/{frame.stream}' if camera is not None else frame.stream
+
+
+def _image_folder(stream_key):
+    camera, _, stream = stream_key.rpartition('/')
+    return f'{stream}_{camera}' if camera else stream
+
+
+class _CameraSet:
+    """Open independent pipelines and poll each with a short timeout."""
+
+    def __init__(self, factory, profile, cameras, mode):
+        self.factory, self.profile, self.cameras, self.mode = factory, profile, cameras, mode
+        self.opened = {}
+
+    def start(self):
+        metadata = {}
+        for camera, serial in self.cameras.items():
+            try:
+                capture = self.factory(dict(self.profile, serial=serial), self.mode)
+                self.opened[camera] = capture
+                metadata[camera] = capture.start()
+            except Exception as exc:
+                raise RuntimeError(f'{camera} ({serial}): {exc}') from exc
+        return metadata
+
+    def read(self, timeout_ms):
+        deadline = time.monotonic() + timeout_ms / 1000
+        batches = []
+        while not batches and time.monotonic() < deadline:
+            for camera, capture in self.opened.items():
+                try:
+                    frames = capture.read(timeout_ms=1)
+                except Exception as exc:
+                    raise RuntimeError(f'{camera}: {exc}') from exc
+                for frame in frames:
+                    frame.camera_id = camera
+                    batches.append(frame)
+        return batches
+
+    def close(self):
+        opened, self.opened = self.opened, {}
+        errors = []
+        for camera, capture in opened.items():
+            try:
+                capture.close()
+            except Exception as exc:
+                errors.append(f'{camera}: {exc}')
+        if errors:
+            raise RuntimeError(', '.join(errors))
+
+
 def _frame_image(frame, selected):
-    if frame.stream not in selected:
-        raise ValueError(f"Camera returned unselected stream {frame.stream!r}")
+    key = _frame_key(frame)
+    if key not in selected:
+        raise ValueError(f"Camera returned unselected stream {key!r}")
     image = np.asarray(frame.image)
     if frame.stream == "depth" and (image.dtype != np.uint16 or image.ndim != 2):
         raise ValueError("Depth frames must retain the original 2D uint16 Z16 values")
@@ -93,14 +156,15 @@ class _WarmupTracker:
     minimum_frames = 3
     freshness_ns = 200_000_000
 
-    def __init__(self, selected, fps):
+    def __init__(self, selected, fps, *, minimum_duration_s=0):
         self.selected = tuple(selected)
+        self.minimum_duration_ns = round(float(minimum_duration_s)*1e9)
         self.max_gap_ns = max(self.freshness_ns, int(3e9 / float(fps)))
         self.discarded = dict.fromkeys(self.selected, 0)
         self.last = {}
 
     def observe(self, frame):
-        stream = frame.stream
+        stream = _frame_key(frame)
         received = _timestamp(frame.pc_received_ns)
         number = int(frame.frame_number)
         metadata = frame.metadata or {}
@@ -126,6 +190,8 @@ class _WarmupTracker:
         self.discarded[stream] += 1
         self.last[stream] = dict(frame_number=number, timestamp_segment=segment,
                                  capture_generation=generation, pc_received_ns=received,
+                                 first_consecutive_pc_ns=(received if previous is None or reasons
+                                                          else previous['first_consecutive_pc_ns']),
                                  consecutive_frames=count,
                                  reset_count=(previous["reset_count"] if previous else 0) + bool(reasons),
                                  last_reset_reasons=reasons or (previous["last_reset_reasons"] if previous else []))
@@ -134,6 +200,8 @@ class _WarmupTracker:
         return all(stream in self.last
                    and self.last[stream]["consecutive_frames"] >= self.minimum_frames
                    and self.last[stream]["pc_received_ns"] is not None
+                   and self.last[stream]["first_consecutive_pc_ns"] is not None
+                   and self.last[stream]["pc_received_ns"]-self.last[stream]["first_consecutive_pc_ns"] >= self.minimum_duration_ns
                    and 0 <= now_ns - self.last[stream]["pc_received_ns"] <= self.freshness_ns
                    for stream in self.selected)
 
@@ -141,6 +209,7 @@ class _WarmupTracker:
         return dict(warmup_frames_discarded=dict(self.discarded),
                     warmup_last_frames=_plain(self.last),
                     warmup_requirements=dict(minimum_consecutive_frames=self.minimum_frames,
+                                             minimum_streaming_duration_s=self.minimum_duration_ns/1e9,
                                              max_receive_gap_ms=self.max_gap_ns / 1e6,
                                              latest_frame_max_age_ms=self.freshness_ns / 1e6))
 
@@ -152,7 +221,10 @@ class _EpisodeWriter:
         self.path = Path(path)
         self.mode = mode
         self.options = options
-        self.selected = ("rgb", "depth") if mode == "rgbd" else (mode,)
+        self.cameras = options.get('cameras')
+        self.selected = _stream_keys(mode, self.cameras)
+        self.image_folders = {key: _image_folder(key) for key in self.selected}
+        self.stream_counts = dict.fromkeys(self.selected, 0)
         self.path.mkdir(parents=True, exist_ok=False)
         self.files = {}
         self.pending = deque()
@@ -183,8 +255,8 @@ class _EpisodeWriter:
         # An interrupted/killed worker leaves an explicitly incomplete manifest.
         self._manifest()
         try:
-            for stream in self.selected:
-                (self.path / stream).mkdir()
+            for folder in self.image_folders.values():
+                (self.path / folder).mkdir()
             for name in ("states", "frames", "events"):
                 self.files[name] = (self.path / f"{name}.jsonl").open("w", encoding="utf-8")
             self.event("start_requested", requested_start_ns=requested_ns)
@@ -197,6 +269,8 @@ class _EpisodeWriter:
         complete = self.metadata.get("finished") is True and self.metadata.get("result") == "completed" and not self.invalid_reasons
         self.metadata.update(counts=dict(self.counts), invalid_reasons=sorted(self.invalid_reasons),
                              demonstration_valid=bool(complete), data_complete=bool(complete))
+        if self.cameras:
+            self.metadata['camera_stream_counts'] = dict(self.stream_counts)
         temporary = self.path / "episode.json.tmp"
         with temporary.open("w", encoding="utf-8") as stream:
             json.dump(_plain(self.metadata), stream, ensure_ascii=False, indent=2, allow_nan=False)
@@ -215,7 +289,8 @@ class _EpisodeWriter:
 
     def ready(self, camera_metadata, now_ns):
         self.started_ns = int(now_ns)
-        self.metadata.update(actual_start_ns=self.started_ns, camera=_plain(camera_metadata), state="RECORDING")
+        self.metadata.update(actual_start_ns=self.started_ns, state="RECORDING")
+        self.metadata['cameras' if self.cameras else 'camera'] = _plain(camera_metadata)
         self.event("camera_ready", actual_start_ns=self.started_ns, camera=camera_metadata)
         self._manifest()
 
@@ -307,16 +382,18 @@ class _EpisodeWriter:
         import cv2
 
         stream = frame.stream
+        key = _frame_key(frame)
         image = _frame_image(frame, self.selected)
         stamp = _timestamp(frame.timestamp_ns)
         if self.started_ns is None or stamp is not None and stamp < self.started_ns:
             self.counts["dropped_frames"] += 1
-            self.event("pre_ready_frame_discarded", stream=stream, timestamp_ns=stamp)
+            self.event("pre_ready_frame_discarded", stream=key, timestamp_ns=stamp)
             return
-        number = self.counts[stream]
+        number = self.stream_counts[key]
         suffix = ".jpg" if stream == "rgb" else ".png"
-        filename = f"{stream}/{number:08d}{suffix}"
-        temporary = self.path / stream / f".pending-{number:08d}{suffix}"
+        folder = self.image_folders[key]
+        filename = f"{folder}/{number:08d}{suffix}"
+        temporary = self.path / folder / f".pending-{number:08d}{suffix}"
         parameters = ([int(cv2.IMWRITE_JPEG_QUALITY), int(self.options.get("jpeg_quality", 95))]
                       if stream == "rgb" else [int(cv2.IMWRITE_PNG_COMPRESSION), 1])
         try:
@@ -334,15 +411,15 @@ class _EpisodeWriter:
         except (TypeError, ValueError, OverflowError):
             device_time = None
         frame_number = int(frame.frame_number)
-        previous_number = self.last_frame_numbers.get(stream)
+        previous_number = self.last_frame_numbers.get(key)
         gap = max(0, frame_number - previous_number - 1) if previous_number is not None else 0
         if gap:
             self.counts["frame_number_gap_events"] += 1
             self.counts["skipped_frame_numbers"] += gap
-            self.event("camera_frame_number_gap", stream=stream, previous_frame_number=previous_number,
+            self.event("camera_frame_number_gap", stream=key, previous_frame_number=previous_number,
                        frame_number=frame_number, skipped_frame_numbers=gap,
                        attribution="camera_or_transport_or_worker; not measured separately")
-        self.last_frame_numbers[stream] = frame_number
+        self.last_frame_numbers[key] = frame_number
         row = dict(frame_index=self.counts["frames"], stream=stream, stream_index=number,
                    xr_connection_generation=self.metadata.get("xr_connection_generation"),
                    file=filename, frame_number=frame_number, timestamp_ns=stamp,
@@ -353,6 +430,8 @@ class _EpisodeWriter:
                    shape=list(image.shape), dtype=str(image.dtype),
                    encoding="JPEG/BGR8" if stream == "rgb" else "PNG/uint16/raw_Z16",
                    hardware_synchronized=False)
+        if self.cameras:
+            row['camera_id'] = frame.camera_id
         mapping_valid = (frame.metadata or {}).get("timestamp_mapping_valid")
         row["time_schema_version"] = TIME_SCHEMA_VERSION
         row["frame_timing"] = dict(clock_domain=CLOCK_DOMAIN,
@@ -361,15 +440,16 @@ class _EpisodeWriter:
             available_timestamp_ns=int((frame.metadata or {}).get("pc_available_ns", frame.pc_received_ns)),
             timestamp_mapping_valid=mapping_valid, timestamp_event="sdk_frame",
             exposure_time_corrected=False, accuracy_bound_ns=None)
-        previous = self.last_frame_times.get(stream)
+        previous = self.last_frame_times.get(key)
         row["timestamp_valid"] = stamp is not None and (previous is None or stamp > previous)
         if not row["timestamp_valid"]:
             self.invalid_reasons.add("nonincreasing_or_invalid_frame_time")
             row["pairing"] = {"status": "unpaired", "reason": "nonincreasing_or_invalid_frame_time"}
         if stamp is not None:
-            self.last_frame_times[stream] = stamp
+            self.last_frame_times[key] = stamp
         self.counts["frames"] += 1
         self.counts[stream] += 1
+        self.stream_counts[key] += 1
         if len(self.pending) >= self.pending_limit:
             self._finish_frame(self.pending.popleft(), force=True)
         self.pending.append((row, now))
@@ -404,7 +484,7 @@ class _EpisodeWriter:
         if not self.counts["states"]:
             self.invalid_reasons.add("no_robot_states")
         for stream in self.selected:
-            if not self.counts[stream]:
+            if not self.stream_counts[stream]:
                 self.invalid_reasons.add(f"no_{stream}_frames")
         if error:
             self.invalid_reasons.add("camera_or_disk_error")
@@ -437,12 +517,16 @@ def _worker_main(options, root, metadata, commands, states, results, stop_token,
                  stop_timestamp, stop_reason, stop_interrupted, closing, dropped, submitted, camera_factory):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     writer = camera = None
+    camera_metadata = warmup = None
+    camera_mode = None
     token = 0
     drop_base = 0
     reason = "operator_stop"
     last_stream_ns = {}
     last_status_ns = 0
     consumed = 0
+    camera_profile = options.get('camera', {})
+    cameras = options.get('cameras')
 
     def stop_cause():
         code = int(stop_reason.value)
@@ -455,8 +539,37 @@ def _worker_main(options, root, metadata, commands, states, results, stop_token,
             if critical:
                 raise RuntimeError("Episode result queue saturated")
 
+    def open_and_warm(mode, deadline, *, minimum_duration_s=0, recording_token=None):
+        nonlocal camera, camera_metadata, camera_mode, warmup
+        selected = _stream_keys(mode, cameras)
+        if camera is None:
+            camera = (_CameraSet(camera_factory, camera_profile, cameras, mode) if cameras
+                      else camera_factory(camera_profile, mode))
+            camera_metadata = camera.start()
+            camera_mode = mode
+            warmup = _WarmupTracker(selected, camera_profile.get('fps', 30),
+                                    minimum_duration_s=minimum_duration_s)
+        elif not set(selected).issubset(warmup.selected):
+            raise RuntimeError('Requested recording streams were not prewarmed')
+        while not warmup.ready(time.monotonic_ns()):
+            if closing.value or recording_token is not None and stop_token.value == recording_token:
+                return False
+            if time.monotonic_ns() >= deadline:
+                now = time.monotonic_ns()
+                missing = [s for s in warmup.selected if s not in warmup.last
+                    or warmup.last[s]['consecutive_frames'] < warmup.minimum_frames
+                    or warmup.last[s]['pc_received_ns'] is None
+                    or not 0 <= now-warmup.last[s]['pc_received_ns'] <= warmup.freshness_ns
+                    or warmup.last[s]['first_consecutive_pc_ns'] is None
+                    or warmup.last[s]['pc_received_ns']-warmup.last[s]['first_consecutive_pc_ns'] < warmup.minimum_duration_ns]
+                raise TimeoutError('Selected camera stream(s) warmup timed out: '+', '.join(missing))
+            for frame in camera.read(timeout_ms=20):
+                _frame_image(frame, warmup.selected)
+                warmup.observe(frame)
+        return True
+
     def finish(end_reason, *, error=None, cancelled=False):
-        nonlocal writer, camera
+        nonlocal writer, camera, camera_metadata, camera_mode, warmup
         if writer is None:
             return
         summary = None
@@ -493,6 +606,7 @@ def _worker_main(options, root, metadata, commands, states, results, stop_token,
                 except Exception:
                     pass
                 camera = None
+            camera_metadata = warmup = camera_mode = None
         emit("finished", **summary)
 
     try:
@@ -510,6 +624,19 @@ def _worker_main(options, root, metadata, commands, states, results, stop_token,
                     closing.value = 1
                 elif kind == "event" and writer is not None and command.get("token") == token:
                     writer.event("left_input", input=command["input"])
+                elif kind == 'prewarm' and writer is None and not closing.value:
+                    try:
+                        deadline = command['requested_ns']+int(float(options.get('startup_timeout_s', 15))*1e9)
+                        ready = open_and_warm('rgbd', deadline,
+                                              minimum_duration_s=options.get('prewarm_s', 2.))
+                        if ready:
+                            emit('prewarmed', camera=camera_metadata, warmup=warmup.metadata())
+                    except Exception as exc:
+                        if camera is not None:
+                            try:camera.close()
+                            except Exception:pass
+                        camera = camera_metadata = camera_mode = warmup = None
+                        emit('prewarm_failed', error=f'{type(exc).__name__}: {exc}')
                 elif kind == "start" and writer is None and not closing.value:
                     token, drop_base = command["token"], command["drop_base"]
                     try:
@@ -522,23 +649,11 @@ def _worker_main(options, root, metadata, commands, states, results, stop_token,
                         if stop_token.value == token:
                             finish(stop_cause(), cancelled=True)
                             continue
-                        camera = camera_factory(options.get("camera", {}), command["mode"])
-                        camera_metadata = camera.start()
-                        warmup = _WarmupTracker(writer.selected, options.get("camera", {}).get("fps", 30))
                         deadline = command["requested_ns"] + int(float(options.get("startup_timeout_s", 15)) * 1e9)
-                        while not warmup.ready(time.monotonic_ns()):
-                            if stop_token.value == token or closing.value:
-                                break
-                            if time.monotonic_ns() >= deadline:
-                                missing = ", ".join(s for s in writer.selected
-                                                    if s not in warmup.last or warmup.last[s]["consecutive_frames"] < 3
-                                                    or warmup.last[s]["pc_received_ns"] is None
-                                                    or not 0 <= time.monotonic_ns() - warmup.last[s]["pc_received_ns"] <= warmup.freshness_ns)
-                                raise TimeoutError(f"Selected camera stream(s) warmup timed out: {missing}")
-                            for frame in camera.read(timeout_ms=20):
-                                _frame_image(frame, writer.selected)
-                                warmup.observe(frame)
-                            writer.metadata.update(warmup.metadata())
+                        reused_camera = camera is not None
+                        open_and_warm(command['mode'], deadline, recording_token=token)
+                        writer.metadata.update(warmup.metadata(), camera_prewarmed=reused_camera,
+                                               capture_mode=camera_mode)
                         if stop_token.value == token or closing.value:
                             finish(stop_cause() if stop_token.value == token else "cancelled_during_start", cancelled=True)
                             continue
@@ -579,7 +694,22 @@ def _worker_main(options, root, metadata, commands, states, results, stop_token,
                         consumed += 1
                     except queue.Empty:
                         break
-                time.sleep(.005)
+                if camera is not None:
+                    try:
+                        for frame in camera.read(timeout_ms=20):
+                            _frame_image(frame, warmup.selected)
+                            warmup.observe(frame)
+                        now = time.monotonic_ns()
+                        if any(now-row['pc_received_ns'] > float(options.get('camera_stall_timeout_s', 5))*1e9
+                               for row in warmup.last.values()):
+                            raise TimeoutError('Prewarmed camera stream stalled')
+                    except Exception as exc:
+                        try:camera.close()
+                        except Exception:pass
+                        camera = camera_metadata = camera_mode = warmup = None
+                        emit('prewarm_failed', error=f'{type(exc).__name__}: {exc}')
+                else:
+                    time.sleep(.005)
                 continue
             try:
                 writer.mark_dropped_states(int(dropped.value) - drop_base)
@@ -598,8 +728,11 @@ def _worker_main(options, root, metadata, commands, states, results, stop_token,
                 for frame in camera.read(timeout_ms=20):
                     if stop_token.value == token or closing.value:
                         break
+                    key = _frame_key(frame)
+                    if key not in writer.selected:
+                        continue
                     writer.add_frame(frame)
-                    last_stream_ns[frame.stream] = time.monotonic_ns()
+                    last_stream_ns[key] = time.monotonic_ns()
                 writer.flush_pending()
                 now = time.monotonic_ns()
                 stalled = [stream for stream, stamp in last_stream_ns.items()
@@ -618,18 +751,32 @@ def _worker_main(options, root, metadata, commands, states, results, stop_token,
                 finish("worker_failed", error=f"{type(exc).__name__}: {exc}")
             except BaseException:
                 writer.abandon() if writer is not None else None
+    finally:
+        if camera is not None:
+            try:camera.close()
+            except Exception:pass
 
 
 class EpisodeRecorder:
     """Non-blocking recording admission facade; construct only when opted in.
 
     ``camera_factory`` is an optional module-level picklable factory for tests.
-    Neither construction nor observation connects to a camera; only a START
-    accepted by the worker opens the selected streams.
+    Neither construction nor observation connects to a camera. Explicit prewarm
+    opens streams without files; START alone creates the image episode.
     """
 
     def __init__(self, config, root, metadata, *, camera_factory=None, mp_context=None):
         self.options = _options(config)
+        if 'cameras' in self.options:
+            validate_camera_serials(self.options['cameras'])
+        if type(self.options.get("stop_session_on_trigger", False)) is not bool:
+            raise ValueError("stop_session_on_trigger must be boolean")
+        if type(self.options.get('prewarm', False)) is not bool:
+            raise ValueError('prewarm must be boolean')
+        duration = self.options.get('prewarm_s', 2.)
+        if (isinstance(duration, bool) or not isinstance(duration, (int, float))
+                or not math.isfinite(duration) or not .1 <= duration <= 10):
+            raise ValueError('prewarm_s must be .1..10 seconds')
         for name, default in (("queue_size", 256), ("state_cache_size", 512),
                               ("pending_frame_limit", 32), ("max_state_gap_ms", 100),
                               ("pairing_max_gap_ms", 100), ("pairing_wait_ms", 100),
@@ -646,24 +793,26 @@ class EpisodeRecorder:
         self.root = Path(root).expanduser().absolute()
         self.keys = EpisodeKeys(timeout_ms=self.options.get("input_timeout_ms", 250),
                                 press_threshold=self.options.get("press_threshold", .55),
-                                release_threshold=self.options.get("release_threshold", .2),
-                                start_hold_ms=self.options.get("start_hold_ms", 1000))
+                                release_threshold=self.options.get("release_threshold", .2))
         self.xr_stream = XRRecordingStream(timeout_ms=self.options.get("reconnect_timeout_ms", 1000))
-        self._pending_rgb_reset = None
+        self._pending_mode_reset = None
         self._active_xr_generation = None
-        self._status = dict(state="IDLE", mode=mode, error=None, path=None, counts={},
+        self._status = dict(state="IDLE", mode=mode, default_mode=mode, error=None, path=None, counts={},
+                            camera_state='OFF', camera_prewarm=None,
                             demonstration_valid=True, input_ready=False,
-                            start_confirmation_pending=False, start_release_required=False,
-                            start_hold_ms=self.keys.start_hold_ns/1e6,
+                            stop_session_on_trigger=self.options.get("stop_session_on_trigger", False),
+                            session_stop_requested=False, session_stop_requested_ns=None,
+                            recording_gesture="left_trigger_toggle", trigger_release_required=False,
                             episode_results=dict(completed=0, incomplete=0, failed=0),
                             recording_failed_ever=False, last_error=None,
                             xr_stream_online=False, xr_connection_generation=0,
-                            pending_rgb_reset=False, last_mode_reset_reason=None)
+                            pending_mode_reset=False, last_mode_reset_reason=None)
         self._finished_tokens = set()
         self._closed = False
         self._queues_closed = False
         self._token = 0
         self._changed_ns = time.monotonic_ns()
+        self._prewarm_started_ns = None
         self._last_events = deque(maxlen=32)
         self.context = mp_context or mp.get_context("spawn")
         self.commands = self.context.Queue(maxsize=16)
@@ -699,14 +848,14 @@ class EpisodeRecorder:
         if error:
             self._status["last_error"] = error
 
-    def _apply_pending_rgb_reset(self, now_ns=None):
-        if self._pending_rgb_reset is None or self._status["state"] != "IDLE":
+    def _apply_pending_mode_reset(self, now_ns=None):
+        if self._pending_mode_reset is None or self._status["state"] != "IDLE":
             return False
-        reset = self._pending_rgb_reset
-        self._status.update(mode="rgb", pending_rgb_reset=False,
+        reset = self._pending_mode_reset
+        self._status.update(mode=self._status["default_mode"], pending_mode_reset=False,
                             last_mode_reset_reason=reset["reason"],
                             last_mode_reset_generation=reset["generation"])
-        self._pending_rgb_reset = None
+        self._pending_mode_reset = None
         self.keys.disarm("xr_connection_mode_reset", now_ns=now_ns)
         return True
 
@@ -721,25 +870,35 @@ class EpisodeRecorder:
                 break
             events.append(event)
             self._last_events.append(event)
+            if event['event'] == 'prewarmed':
+                self._status.update(camera_state='READY', camera_prewarm=event)
+                continue
+            if event['event'] == 'prewarm_failed':
+                self._status.update(camera_state='ERROR', error=event.get('error'), state='ERROR')
+                continue
             if event.get("token") != self._token:
                 continue
             if event["event"] == "ready":
                 if self._status["state"] == "STARTING":
-                    self._status.update(state="RECORDING", actual_start_ns=event["actual_start_ns"],
+                    self._status.update(state="RECORDING", camera_state='READY', actual_start_ns=event["actual_start_ns"],
                                         counts=event.get("counts", {}))
                     self._changed_ns = time.monotonic_ns()
             elif event["event"] == "finished":
                 self._record_result(event["result"], event.get("error"))
-                self._status.update(state="IDLE", last_result=event["result"], error=event.get("error"),
+                self._status.update(state="IDLE", camera_state='OFF', last_result=event["result"], error=event.get("error"),
                                     counts=event.get("counts", {}),
                                     demonstration_valid=event.get("demonstration_valid", False))
                 self._changed_ns = time.monotonic_ns()
-                self._apply_pending_rgb_reset()
+                self._apply_pending_mode_reset()
             elif event["event"] == "progress":
                 self._status.update(counts=event["counts"], demonstration_valid=event["demonstration_valid"])
         if not self._closed:
             elapsed = (time.monotonic_ns() - self._changed_ns) / 1e9
             state = self._status["state"]
+            if (self._status['camera_state'] == 'WARMING' and self._prewarm_started_ns is not None
+                    and time.monotonic_ns()-self._prewarm_started_ns > (float(self.options.get('startup_timeout_s', 15))+.25)*1e9):
+                self.process.terminate()
+                self._status.update(camera_state='ERROR', error='camera_prewarm_timeout', state='ERROR')
             limit = float(self.options.get("startup_timeout_s", 15) + .25 if state == "STARTING"
                           else self.options.get("save_timeout_s", 5))
             if state in ("STARTING", "SAVING") and elapsed > limit:
@@ -752,13 +911,26 @@ class EpisodeRecorder:
                                     demonstration_valid=False, last_result="incomplete")
                 self._record_result("incomplete", self._status["error"])
         self._status["input_ready"] = self.keys.armed
-        self._status["start_confirmation_pending"] = self.keys.start_pending
-        self._status["start_release_required"] = self.keys.start_release_required
+        self._status["trigger_release_required"] = self.keys.previous["trigger"]
         return events
+
+    def prewarm_camera(self):
+        self.poll()
+        if self._closed or self._status['state'] != 'IDLE':
+            raise RuntimeError('Camera prewarm requires an idle recorder')
+        if self._status['camera_state'] in ('WARMING', 'READY'):
+            return True
+        now = time.monotonic_ns()
+        self.commands.put_nowait(dict(kind='prewarm', requested_ns=now))
+        self._prewarm_started_ns = now
+        self._status['camera_state'] = 'WARMING'
+        return True
 
     def request_start(self, *, timestamp_ns=None):
         self.poll()
-        if self._closed or self._status["state"] != "IDLE":
+        if self._closed or self._status["session_stop_requested"] or self._status["state"] != "IDLE":
+            return False
+        if self.options.get('prewarm', False) and self._status['camera_state'] != 'READY':
             return False
         now = time.monotonic_ns() if timestamp_ns is None else int(timestamp_ns)
         self._token += 1
@@ -804,11 +976,15 @@ class EpisodeRecorder:
         self._status["mode"] = MODES[(MODES.index(self._status["mode"]) + 1) % len(MODES)]
         return True
 
-    def observe(self, row, left_controls=None):
-        """Submit one small state row without disk, camera, encoding or waits."""
+    def observe_controls(self, left_controls=None):
+        """Observe recording buttons before dispatch, without submitting a state."""
         if self._closed:
             return
         self.poll()
+        # Once session shutdown is latched, keep collecting telemetry without
+        # treating the absence of further XR reads as a new disconnect/cutoff.
+        if self._status["session_stop_requested"]:
+            return
         now = time.monotonic_ns()
         lifecycle = self.xr_stream.update(left_controls, now_ns=now)
         boundary = False
@@ -823,17 +999,21 @@ class EpisodeRecorder:
                 if (self._status["state"] in ("STARTING", "RECORDING")
                         and self._active_xr_generation != event["generation"]):
                     self.request_stop(timestamp_ns=event["timestamp_ns"], reason="xr_epoch_changed", interrupted=True)
-                self._pending_rgb_reset = dict(event)
-                self._status["pending_rgb_reset"] = True
+                self._pending_mode_reset = dict(event)
+                self._status["pending_mode_reset"] = True
                 self.keys.disarm("xr_stream_connected", now_ns=now)
-                self._apply_pending_rgb_reset(now)
+                self._apply_pending_mode_reset(now)
         self._status.update(xr_stream_online=self.xr_stream.online,
                             xr_connection_generation=self.xr_stream.generation)
         actions = self.keys.update(left_controls, self._status["state"], now_ns=now)
         for action in actions:
             self._last_events.append(action)
             if action["kind"] == "stop":
-                self.request_stop(timestamp_ns=action["timestamp_ns"])
+                if self.options.get("stop_session_on_trigger", False):
+                    self._status.update(session_stop_requested=True,
+                                        session_stop_requested_ns=action["timestamp_ns"])
+                else:
+                    self.request_stop(timestamp_ns=action["timestamp_ns"])
             elif action["kind"] == "start" and not boundary:
                 self.request_start(timestamp_ns=action["timestamp_ns"])
             elif action["kind"] == "cycle_mode" and not boundary:
@@ -849,6 +1029,13 @@ class EpisodeRecorder:
             # START/X. A later fresh all-released sample must rearm the gate.
             self.keys.disarm("xr_connection_mode_reset", now_ns=now)
         self._status["input_ready"] = self.keys.armed
+
+    def observe(self, row, left_controls=None):
+        """Submit one small state row without disk, camera, encoding or waits."""
+        if self._closed:
+            return
+        self.observe_controls(left_controls)
+        now = time.monotonic_ns()
         if row is None or self._status["state"] != "RECORDING":
             return
         stamp = _timestamp(row.get("state_timestamp_ns")) if isinstance(row, dict) else None

@@ -15,6 +15,8 @@ import queue
 import signal
 import time
 
+from .gripper_opening import CLOSED_OPENING, MAX_OPENING, closed_zero_offset, opening_from_feedback
+
 
 def _checked(result, name):
     if not isinstance(result, (tuple, list)) or len(result) != 2 or result[0] != 0:
@@ -92,7 +94,8 @@ class _SDKDriver:
             _cold_state_kind(state)
         else:
             _usable_state(state)
-        return dict(state, sampled_at_monotonic_ns=time.monotonic_ns())
+        return dict(state, opening=opening_from_feedback(state), closed_zero_offset=closed_zero_offset(state),
+                    sampled_at_monotonic_ns=time.monotonic_ns())
 
     def read_bootstrap_status(self):
         if not self.cold_start:
@@ -200,7 +203,7 @@ def _worker_main(config, commands, results, epoch, hold_id, closing, driver_fact
                 cancel(request, "cancelled_or_expired")
                 return
             started = time.monotonic_ns()
-            emit("gripper_started", request_id=request["request_id"], kind="bootstrap", position=1000,
+            emit("gripper_started", request_id=request["request_id"], kind="bootstrap", position=request["position"],
                  started_ns=started)
             if status["tool_voltage_type"] == 0:
                 if not claim(request):
@@ -218,7 +221,7 @@ def _worker_main(config, commands, results, epoch, hold_id, closing, driver_fact
                 flags["jaw_write_attempted"] = True
                 commanded = True
                 hold_attempted = False
-                driver.set_position(1000)
+                driver.set_position(request["position"])
                 flags["jaw_write_succeeded"] = True
                 # The action is already in flight. Confirmation is read-only;
                 # never issue a delayed second write after the request expires.
@@ -243,7 +246,7 @@ def _worker_main(config, commands, results, epoch, hold_id, closing, driver_fact
                         raise TimeoutError("Gripper bootstrap did not confirm enabled/online within 1.5s")
                     time.sleep(.02)
             finished = time.monotonic_ns()
-            emit("gripper_completed", request_id=request["request_id"], kind="bootstrap", position=1000,
+            emit("gripper_completed", request_id=request["request_id"], kind="bootstrap", position=request["position"],
                  started_ns=started, finished_ns=finished, elapsed_ms=(finished-started)/1e6,
                  sdk_return_code=0)
         except BaseException as exc:
@@ -264,10 +267,10 @@ def _worker_main(config, commands, results, epoch, hold_id, closing, driver_fact
             cancel(active, "no_commanded_gripper")
             return
         state = _usable_state(driver.read_state())
-        value = state.get("actpos")
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        value = opening_from_feedback(state)
+        if value is None:
             raise RuntimeError("Invalid gripper feedback position for hold")
-        position = min(1000, max(1, int(round(value))))
+        position = min(MAX_OPENING, max(CLOSED_OPENING, int(round(value))))
         started = time.monotonic_ns()
         emit("gripper_started", request_id=request_id, kind="hold", position=position,
              started_ns=started, reason=reason)
@@ -533,10 +536,10 @@ class GripperWorker:
             raise RuntimeError("Gripper bootstrap is required before ordinary moves")
         return self._submit(position, deadline_ns=deadline_ns, request_id=request_id, kind="move")
 
-    def submit_bootstrap(self, *, deadline_ns, request_id=None):
+    def submit_bootstrap(self, position, *, deadline_ns, request_id=None):
         if not self.config.get("gripper_cold_start", False):
             raise PermissionError("Cold-start bootstrap is disabled")
-        return self._submit(1000, deadline_ns=deadline_ns, request_id=request_id, kind="bootstrap")
+        return self._submit(position, deadline_ns=deadline_ns, request_id=request_id, kind="bootstrap")
 
     def _submit(self, position, *, deadline_ns, request_id, kind):
         self._require_running()

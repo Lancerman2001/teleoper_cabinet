@@ -175,6 +175,55 @@ class TrialLauncherTests(unittest.TestCase):
         self.assertNotEqual(Path(args[1]), self.template)
         self.assertTrue(Path(args[1]).is_file())
 
+    def test_task_menu_is_forwarded_to_live_entry_without_asking_before_ok(self):
+        with patch('teleop_toolkit.cli.main') as live, patch('builtins.input') as request, \
+             patch('sys.stdout', new_callable=io.StringIO) as console:
+            self.assertEqual(trial_launcher.main(self.argv('--task-menu')), 0)
+        request.assert_not_called()
+        self.assertEqual(live.call_args.args[0][2:], ['run', '--enable-motion', '--task-menu'])
+        self.assertIn('输入OK后选择采集任务', console.getvalue())
+        self.assertNotIn('请选择你要执行的任务：', console.getvalue())
+
+    def test_menu_prepare_only_does_not_prompt_or_call_live_entry(self):
+        with patch('teleop_toolkit.cli.main') as live, patch('builtins.input') as request, \
+             patch('sys.stdout', new_callable=io.StringIO):
+            self.assertEqual(trial_launcher.main(self.argv('--task-menu', '--prepare-only')), 0)
+        live.assert_not_called()
+        request.assert_not_called()
+        self.assertFalse(list(self.output.glob('*.consumed.json')))
+
+    def test_task_override_changes_only_recording_label_and_not_template_or_motion(self):
+        original = self.template.read_bytes()
+        before = load_config(self.template)
+        profile = trial_launcher.prepare_full_function_profile(
+            self.template, self.output, task_name='抓取杯子')
+        generated = load_config(profile)
+        self.assertEqual(generated['recording']['task_name'], '抓取杯子')
+        self.assertEqual(generated['recording']['root'], before['recording']['root'])
+        for section in ('robot', 'control', 'safety', 'alignment'):
+            self.assertEqual(generated[section], before[section])
+        self.assertEqual(self.template.read_bytes(), original)
+        self.assertFalse((self.root / 'datasets').exists())
+
+    def test_prepare_only_prints_task_path_and_new_trigger_mapping_without_device_calls(self):
+        with patch('teleop_toolkit.cli.main') as live, patch('builtins.input') as confirm, \
+             patch('sys.stdout', new_callable=io.StringIO) as console:
+            result = trial_launcher.main(self.argv('--task', 'pick_cup', '--prepare-only'))
+        self.assertEqual(result, 0)
+        live.assert_not_called()
+        confirm.assert_not_called()
+        self.assertIn(str(self.root / 'datasets/pick_cup'), console.getvalue())
+        self.assertIn('左Trigger按一下开始、再按一下结束保存', console.getvalue())
+        self.assertNotIn('长按', console.getvalue())
+        self.assertFalse((self.root / 'datasets').exists())
+
+    def test_invalid_task_never_generates_a_profile_or_calls_the_motion_cli(self):
+        with patch('teleop_toolkit.cli.main') as live, \
+             patch('sys.stderr', new_callable=io.StringIO):
+            self.assertEqual(trial_launcher.main(self.argv('--task', '../other', '--prepare-only')), 1)
+        live.assert_not_called()
+        self.assertEqual(list(self.output.glob('config.full-function-run-*.yaml')), [])
+
     def test_lock_contention_does_not_generate_profile_or_call_cli(self):
         self.output.mkdir()
         with (self.output / '.full-function-launch.lock').open('a') as lock:
