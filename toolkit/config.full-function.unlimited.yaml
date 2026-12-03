@@ -27,6 +27,7 @@ control:
   arm_enabled: true
   initial_position:
     enabled: true
+    move_on_startup: false
     return_on_left_grip: true
     joint_deg:
     - 99

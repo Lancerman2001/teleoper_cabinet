@@ -148,6 +148,8 @@ def validate_config(config, motion=False):
     if not isinstance(initial, dict) or type(initial.get('enabled', False)) is not bool:
         errors.append('control.initial_position 及 enabled 格式无效')
     else:
+        if type(initial.get('move_on_startup', True)) is not bool:
+            errors.append('control.initial_position.move_on_startup 必须为布尔值')
         return_on_grip = initial.get('return_on_left_grip', False)
         if type(return_on_grip) is not bool:
             errors.append('control.initial_position.return_on_left_grip 必须为布尔值')

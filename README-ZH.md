@@ -2,20 +2,21 @@
 
 [English](README.md) | 简体中文
 
-**v1.1.1 更新了 1108 遥操作方案。** 支持六轴 RealMan 机械臂遥操作、摇杆精调、夹爪控制，以及 RealSense 多相机 RGB 和深度采集。仓库为私有仓库，下载需要仓库访问权限。
+**v1.1.2 默认从机械臂当前姿态进入遥操作。** 支持六轴 RealMan 机械臂遥操作、摇杆精调、夹爪控制，以及 RealSense 多相机 RGB 和深度采集。下载需要该私有仓库的访问权限。
 
 ## 版本与下载
 
 | 版本 | 下载 | 说明 |
 |---|---|---|
-| **v1.1.1 — 最新正式版** | [源码 ZIP](https://github.com/Lancerman2001/teleoper_cabinet/archive/refs/tags/v1.1.1.zip) · [发布页](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.1.1) | 多相机 RGB＋深度、日期归档、单按回位、双 RGB 离线转换 |
-| v1.1.0 — 上一正式版 | [源码 ZIP](https://github.com/Lancerman2001/teleoper_cabinet/archive/refs/tags/v1.1.0.zip) · [发布页](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.1.0) | 1108操作流程、启动定位与相机预热、按任务采集、摇杆控制、无限时及可选60秒配置 |
+| **v1.1.2 — 最新正式版** | [源码 ZIP](https://github.com/Lancerman2001/teleoper_cabinet/archive/refs/tags/v1.1.2.zip) · [发布页](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.1.2) | 从当前姿态启动，左 Grip 手动回位 |
+| v1.1.1 — 上一正式版 | [源码 ZIP](https://github.com/Lancerman2001/teleoper_cabinet/archive/refs/tags/v1.1.1.zip) · [发布页](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.1.1) | 多相机 RGB＋深度、日期归档、单按回位、双 RGB 离线转换 |
+| v1.1.0 | [源码 ZIP](https://github.com/Lancerman2001/teleoper_cabinet/archive/refs/tags/v1.1.0.zip) · [发布页](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.1.0) | 1108操作流程、启动定位与相机预热、按任务采集、摇杆控制、无限时及可选60秒配置 |
 | v1.0.1 — 上一稳定版 | [源码 ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.1/teleoper_cabinet-1.0.1.zip) · [发布页](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.1) | 已确认的速度档、连续世界Z、反向J6映射 |
 | v1.0.0 | [原始源码](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.0/teleoper_cabinet-1.0.0.zip) · [发布页](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.0) | 最初发布的基线版本 |
 
 v1.0.1 和 v1.0.0 的历史标签及下载保持不变。依赖安装见[环境说明](docs/ENVIRONMENT-ZH.md)，部署边界与检查见[验证说明](docs/VALIDATION-ZH.md)。
 
-## v1.1.1 操作说明
+## v1.1.2 操作说明
 
 默认全功能入口使用无限时配置；可选的60秒配置会在运动、暂停和模式切换期间共用同一时长预算。
 
@@ -46,7 +47,9 @@ cp toolkit/config.normal-restore.yaml toolkit/config.normal-restore.local.yaml
 ./full_test.sh --template "$PWD/toolkit/config.full-function.60s.local.yaml"
 ~~~
 
-在终端确认后，从0到9选择任务。机械臂会先以5%速度移动到配置的初始关节位置，并等待到位及稳定反馈；选中的相机预热两秒，录制器会丢弃预热图像。这些步骤发生在遥操作之前，不占用可选的60秒运动预算。
+在终端确认后，从 0 到 9 选择任务。相机预热两秒后，程序读取最新关节反馈，从机械臂当前姿态进入待机。录制器丢弃预热图像。按一下左 Grip 可按配置速度回到指定初态，发布模板中的速度是 5%。可选的 60 秒运动预算从首次人工接合开始计算。
+
+升级时，如果沿用已有的本地配置，将 `control.initial_position.move_on_startup` 设为 `false` 即可从当前姿态启动。如果 `initial_position.enabled` 为 `true` 且配置缺少 `move_on_startup`，程序仍会在启动时自动回位。
 
 ## 手柄映射
 
@@ -86,7 +89,7 @@ PYTHONPATH="$PWD/toolkit" python -m teleop_toolkit.lerobot_export /path/to/open_
 部署前运行离线验证。
 
 ~~~bash
-./teleop.sh verify --report /tmp/teleop-1.1.1-verification.json
+./teleop.sh verify --report /tmp/teleop-1.1.2-verification.json
 ~~~
 
 离线自检不能验证实体停机性能、工作空间安全，也不能验证头显与机械臂通信。部署前请阅读[验证说明](docs/VALIDATION-ZH.md)。

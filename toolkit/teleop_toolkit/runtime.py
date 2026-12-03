@@ -595,15 +595,19 @@ def run_live(config, *, enable_motion=False, seconds=None, task_menu=False):
             snapshot = read_control_snapshot(robot, use_fk=True)
             planner.reset(snapshot.pose, snapshot.joint_deg)
             engine.invalidate('gripper_startup_complete')
-        if enable_motion and config['control'].get('initial_position', {}).get('enabled', False):
+        move_on_startup = (enable_motion and initial_position.get('enabled', False)
+                           and initial_position.get('move_on_startup', True))
+        prewarm_camera = config['recording'].get('episodes', {}).get('prewarm', False)
+        if move_on_startup:
             from .startup_preparation import prepare_initial_position
             prepare_initial_position(robot, recorder, counters, config)
+        elif prewarm_camera:
+            from .startup_preparation import prepare_camera_only
+            prepare_camera_only(recorder, config)
+        if enable_motion and arm_enabled and (move_on_startup or prewarm_camera):
             snapshot = read_control_snapshot(robot, use_fk=True)
             planner.reset(snapshot.pose, snapshot.joint_deg)
             engine.invalidate('startup_preparation_complete')
-        elif config['recording'].get('episodes', {}).get('prewarm', False):
-            from .startup_preparation import prepare_camera_only
-            prepare_camera_only(recorder, config)
         print(f"记录目录：{recorder.path}")
         print("模式：真实运动" if enable_motion else "模式：只读干运行，arm_tx=0 / gripper_tx=0")
         if speed_experiment and speedup is not None:

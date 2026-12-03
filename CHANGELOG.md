@@ -2,6 +2,12 @@ English | [简体中文](CHANGELOG-ZH.md)
 
 # Changelog
 
+## v1.1.2 — 2026-12-03
+
+- Start from the arm's current pose after camera prewarm in all three full-function templates.
+- Keep left Grip return to the configured home pose and left Trigger recording controls.
+- Set `control.initial_position.move_on_startup: false` in an existing local profile to opt into the new startup behavior.
+
 ## v1.1.1 — 2026-11-25
 
 - Add serial-based camera selection and multi-view alignment. Configured cameras default to 30 Hz RGB and depth with separate image directories.

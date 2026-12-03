@@ -2,20 +2,21 @@
 
 English | [简体中文](README-ZH.md)
 
-**v1.1.1 updates the 1108 teleoperation setup.** It supports a six-axis RealMan arm, joystick fine control, gripper operation, and multi-camera RealSense RGB and depth recording. The repository is private; downloads require repository access.
+**v1.1.2 starts teleoperation from the arm's current pose.** It supports a six-axis RealMan arm, joystick fine control, gripper operation, and multi-camera RealSense RGB and depth recording. Downloads require access to this private repository.
 
 ## Versions and downloads
 
 | Version | Download | Summary |
 |---|---|---|
-| **v1.1.1 — Latest** | [Source ZIP](https://github.com/Lancerman2001/teleoper_cabinet/archive/refs/tags/v1.1.1.zip) · [Release](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.1.1) | Multi-camera RGB-D, date folders, single-press return home, and offline dual-RGB export |
-| v1.1.0 — Previous stable | [Source ZIP](https://github.com/Lancerman2001/teleoper_cabinet/archive/refs/tags/v1.1.0.zip) · [Release](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.1.0) | 1108 operation flow, startup positioning and camera prewarm, task-based sessions, joystick control, unlimited and optional 60-second profiles |
+| **v1.1.2 — Latest** | [Source ZIP](https://github.com/Lancerman2001/teleoper_cabinet/archive/refs/tags/v1.1.2.zip) · [Release](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.1.2) | Start from the current pose and use left Grip to return home |
+| v1.1.1 — Previous stable | [Source ZIP](https://github.com/Lancerman2001/teleoper_cabinet/archive/refs/tags/v1.1.1.zip) · [Release](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.1.1) | Multi-camera RGB-D, date folders, single-press return home, and offline dual-RGB export |
+| v1.1.0 | [Source ZIP](https://github.com/Lancerman2001/teleoper_cabinet/archive/refs/tags/v1.1.0.zip) · [Release](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.1.0) | 1108 operation flow, startup positioning and camera prewarm, task-based sessions, joystick control, unlimited and optional 60-second profiles |
 | v1.0.1 — Previous stable | [Source ZIP](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.1/teleoper_cabinet-1.0.1.zip) · [Release](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.1) | Confirmed speed profiles, continuous World Z, reversed J6 mapping |
 | v1.0.0 | [Original source](https://github.com/Lancerman2001/teleoper_cabinet/releases/download/v1.0.0/teleoper_cabinet-1.0.0.zip) · [Release](https://github.com/Lancerman2001/teleoper_cabinet/releases/tag/v1.0.0) | Original published baseline |
 
 Historical tags and downloads for v1.0.1 and v1.0.0 are unchanged. For setup dependencies, see [ENVIRONMENT.md](docs/ENVIRONMENT.md); for scope and deployment checks, see [VALIDATION.md](docs/VALIDATION.md).
 
-## v1.1.1 operation
+## v1.1.2 operation
 
 The default full-function entry uses the unlimited profile. The optional 60-second profile shares its time budget across movement, pauses, and mode changes.
 
@@ -46,7 +47,9 @@ Use the 60-second profile when needed:
 ./full_test.sh --template "$PWD/toolkit/config.full-function.60s.local.yaml"
 ~~~
 
-After the terminal confirmation, choose a task from 0 to 9. The arm moves once to the configured initial joint position at 5% speed; startup waits for position and stability feedback. The selected cameras warm up for two seconds. The recorder discards warmup frames. These steps happen before teleoperation and do not consume the optional 60-second motion budget.
+After the terminal confirmation, choose a task from 0 to 9. The cameras warm up for two seconds, then the controller enters standby using fresh joint feedback at the arm's current pose. The recorder discards warmup frames. Tap left Grip to return to the configured home pose at the configured speed (5% in the published templates). The optional 60-second motion budget starts on the first manual engagement.
+
+On upgrade, set `control.initial_position.move_on_startup: false` in each existing local profile to start from the current pose. A profile with `initial_position.enabled: true` and no `move_on_startup` setting retains automatic startup positioning.
 
 ## Controller mapping
 
@@ -86,7 +89,7 @@ PYTHONPATH="$PWD/toolkit" python -m teleop_toolkit.lerobot_export /path/to/open_
 Run the offline verification before deployment.
 
 ~~~bash
-./teleop.sh verify --report /tmp/teleop-1.1.1-verification.json
+./teleop.sh verify --report /tmp/teleop-1.1.2-verification.json
 ~~~
 
 Offline checks cannot validate physical stop performance, workspace safety, or headset and robot communication. See [VALIDATION.md](docs/VALIDATION.md) before deployment.

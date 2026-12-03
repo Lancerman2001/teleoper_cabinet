@@ -95,26 +95,35 @@ class StartupPreparationTests(unittest.TestCase):
 
     def test_invalid_configuration_does_not_enable_initial_motion(self):
         for field,value in [('joint_deg',[1,2,3]),('joint_deg',[99,8,float('nan'),3,58,0]),
-                            ('speed_percent',11),('speed_percent',True),('tolerance_deg',2.)]:
+                            ('speed_percent',11),('speed_percent',True),('tolerance_deg',2.),
+                            ('move_on_startup','false'),('move_on_startup',0)]:
             config=simulated_full_profile(initialization=True)
             config['control']['initial_position'][field]=value
             with self.subTest(field=field,value=value),self.assertRaises(ValueError):validate_config(config)
 
     def runtime(self, *, interrupt=False, enable_motion=True, initial_enabled=True, expert_data=False,
-                return_scenario=None):
+                return_scenario=None, move_on_startup=None, starting_joints=None):
         config=simulated_full_profile(initialization=True)
         config['recording']['episodes']['states_only_while_recording']=expert_data
-        config['control']['initial_position']['enabled']=initial_enabled
+        initial = config['control']['initial_position']
+        initial['enabled'] = initial_enabled
+        if move_on_startup is None:
+            initial.pop('move_on_startup', None)
+        else:
+            initial['move_on_startup'] = move_on_startup
         clock=VirtualClock()
         class Robot(FullLoopRobot):
             def move_initial_joints(self,joints,**kwargs):
                 self.initial_calls.append(np.array(joints).copy())
+                self.initial_speed_percent = kwargs['speed_percent']
                 self.joint_deg=np.array(joints).copy()
                 if interrupt:raise KeyboardInterrupt()
             def trajectory_idle(self):
                 return not (return_scenario in ('stale_stream', 'persistent_conflict')
                             and len(self.initial_calls) == 2)
         robot=Robot(clock,config['robot']);robot.initial_calls=[]
+        if starting_joints is not None:
+            robot.joint_deg = np.asarray(starting_joints, dtype=float)
         robot.stop_confirmation_timeout_s=2.5
         source=MagicMock()
         source.read.return_value=hardware.XRFrame(1,np.array([.2,.5,-.3,0,0,0,1.]),0.,0.)
@@ -186,7 +195,7 @@ class StartupPreparationTests(unittest.TestCase):
                 meta['test_events'] = [json.loads(line) for line in (path/'events.jsonl').read_text().splitlines()]
         return result,robot,episodes,meta
 
-    def test_live_entry_reaches_initial_pose_without_canfd_or_automatic_recording(self):
+    def test_legacy_config_reaches_initial_pose_without_canfd_or_automatic_recording(self):
         result,robot,episodes,meta=self.runtime()
         self.assertEqual(result['initial_movej_tx'],1)
         self.assertEqual(len(robot.initial_calls),1)
@@ -220,6 +229,33 @@ class StartupPreparationTests(unittest.TestCase):
         self.assertTrue(meta['camera_preparation']['camera_prewarmed'])
         self.assertFalse(meta['camera_preparation']['recording_started'])
         episodes.request_start.assert_not_called()
+
+    def test_startup_without_movej_prewarm_uses_current_joints_and_waits_for_recording(self):
+        starting_joints = [3, -5, 7, 2, 1, -4]
+        result, robot, episodes, meta = self.runtime(
+            move_on_startup=False, expert_data=True, starting_joints=starting_joints)
+        self.assertEqual(robot.joint_deg.tolist(), starting_joints)
+        self.assertEqual(robot.initial_calls, [])
+        self.assertEqual(robot.sent_times, [])
+        self.assertEqual(result.get('initial_movej_tx', 0), 0)
+        self.assertEqual(result['arm_tx'], 0)
+        episodes.prewarm_camera.assert_called_once()
+        episodes.request_start.assert_not_called()
+        self.assertTrue(meta['camera_preparation']['camera_prewarmed'])
+        self.assertEqual(meta['rows'], 0)
+
+    def test_left_grip_sends_exactly_one_movej_when_startup_movej_is_disabled(self):
+        result, robot, _, meta = self.runtime(move_on_startup=False, return_scenario='tap')
+        self.assertEqual(result.get('initial_movej_tx', 0), 0)
+        self.assertEqual(len(robot.initial_calls), 1)
+        self.assertEqual(robot.initial_calls[0].tolist(), TARGET.tolist())
+        self.assertEqual(robot.initial_speed_percent, 5)
+        events = meta['test_events']
+        self.assertFalse(any(e['event'] == 'initial_movej_requested' for e in events))
+        started, = [e for e in events if e['event'] == 'return_home_started']
+        finished, = [e for e in events if e['event'] == 'return_home_finished']
+        self.assertEqual(started['speed_percent'], 5)
+        self.assertEqual(finished['reason'], 'arrived')
 
     def test_read_only_run_can_prewarm_but_never_moves_initial_joints(self):
         result,robot,episodes,meta=self.runtime(enable_motion=False)

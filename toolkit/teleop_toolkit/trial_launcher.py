@@ -110,9 +110,11 @@ def main(argv=None):
             initial = config['control'].get('initial_position', {})
             if initial.get('enabled') and initial.get('return_on_left_grip'):
                 print('松开右手按键、摇杆回中，按一下左Grip，机械臂停稳后自动回初始位置。', flush=True)
-            if initial.get('enabled'):
+            if initial.get('enabled') and initial.get('move_on_startup', True):
                 print(f"选定任务后自动MoveJ到 {initial['joint_deg']}°，速度{initial.get('speed_percent', 5)}%；"
                       f"相机预热{recording['episodes'].get('prewarm_s', 2):g}秒，期间不录制。", flush=True)
+            elif recording['episodes'].get('prewarm', False):
+                print(f"相机预热{recording['episodes'].get('prewarm_s', 2):g}秒后，从机械臂当前姿态进入遥操作待机。", flush=True)
             if config['control'].get('gripper_startup_in_teleop', False):
                 print('夹爪准备已整合：已就绪直接进入；未初始化时在本程序按A处理，准备期间不开放机械臂运动。', flush=True)
             if config['control'].get('unlimited_motion_budget', False):
